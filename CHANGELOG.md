@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Photo avatars are positioned by hand.** Uploading a photo in the
+  Persona tab (web cabinet and the mobile PWA) opens a circular picker:
+  the photo is cover-fitted and can be dragged until the chosen framing
+  sits inside the circle, then the visible square is stored as the
+  avatar. Previously the upload was cropped blindly around the image
+  center, which cut faces sitting near the frame edges — re-upload a
+  photo to reposition an avatar stored by an older version.
+
 ### Changed
 
 - **The cabinet settings no longer show the direct LLM provider
