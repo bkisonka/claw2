@@ -12,34 +12,34 @@ import { describe, it, expect } from "vitest";
 import { mapSandboxPathToHost, parseSiblingMounts } from "./run-agent.js";
 
 describe("parseSiblingMounts", () => {
-  // Real `docker container inspect -f` output for the compose gateway.
+  // Representative `docker container inspect -f` output for the compose gateway.
   const output = [
-    "bind\t/app/.claw2\t/home/mktari/claw2public/.claw2",
-    "bind\t/app/agents\t/home/mktari/claw2public/agents",
-    "bind\t/app/data\t/home/mktari/claw2public/data",
+    "bind\t/app/.claw2\t/srv/claw2/.claw2",
+    "bind\t/app/agents\t/srv/claw2/agents",
+    "bind\t/app/data\t/srv/claw2/data",
     "bind\t/etc/localtime\t/etc/localtime",
     "",
   ].join("\n");
 
   it("keeps the sandbox binds with their daemon-reported sources", () => {
     expect([...parseSiblingMounts(output)]).toEqual([
-      ["/app/agents", "/home/mktari/claw2public/agents"],
-      ["/app/data", "/home/mktari/claw2public/data"],
+      ["/app/agents", "/srv/claw2/agents"],
+      ["/app/data", "/srv/claw2/data"],
     ]);
     expect(mapSandboxPathToHost("/app/agents/web-search.js", parseSiblingMounts(output), "")).toBe(
-      "/home/mktari/claw2public/agents/web-search.js"
+      "/srv/claw2/agents/web-search.js"
     );
   });
 
   it("ignores mounts outside the sandbox, named volumes and relative sources", () => {
-    expect(parseSiblingMounts("bind\t/app/uploads\t/home/mktari/claw2public/agents/uploads").size).toBe(0);
+    expect(parseSiblingMounts("bind\t/app/uploads\t/srv/claw2/agents/uploads").size).toBe(0);
     expect(parseSiblingMounts("volume\t/app/agents\tclaw2-agents").size).toBe(0);
     expect(parseSiblingMounts("bind\t/app/agents\tagents").size).toBe(0);
     expect(parseSiblingMounts("").size).toBe(0);
   });
 
   it("parses nothing when the template printed a literal backslash-t instead of tabs", () => {
-    expect(parseSiblingMounts("bind\\t/app/agents\\t/home/mktari/claw2public/agents\n").size).toBe(0);
+    expect(parseSiblingMounts("bind\\t/app/agents\\t/srv/claw2/agents\n").size).toBe(0);
   });
 });
 
