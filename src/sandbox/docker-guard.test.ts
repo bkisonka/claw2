@@ -186,19 +186,19 @@ assert.equal(validateContainerCreateBody({ ...hardened, HostConfig: { ...hardene
   const inspect = {
     Name: "/claw2",
     Mounts: [
-      { Type: "bind", Source: "/srv/claw2public/.claw2", Destination: "/app/.claw2" },
-      { Type: "bind", Source: "/srv/claw2public/agents", Destination: "/app/agents" },
+      { Type: "bind", Source: "/srv/claw2/.claw2", Destination: "/app/.claw2" },
+      { Type: "bind", Source: "/srv/claw2/agents", Destination: "/app/agents" },
       { Type: "volume", Source: "claw2-uploads", Destination: "/app/uploads" },
       { Type: "bind", Source: "/etc/localtime", Destination: "/etc/localtime" },
-      { Type: "bind", Source: "/srv/claw2public/data", Destination: "/app/data" },
+      { Type: "bind", Source: "/srv/claw2/data", Destination: "/app/data" },
     ],
   };
   assert.deepEqual(
     sandboxRootsFromMounts(inspect),
-    ["/srv/claw2public/agents", "/srv/claw2public/data"],
+    ["/srv/claw2/agents", "/srv/claw2/data"],
     "only the two sandbox binds, in a fixed order"
   );
-  assert.deepEqual(sandboxRootsFromMounts({ Mounts: inspect.Mounts.slice(0, 2) }), ["/srv/claw2public/agents"], "a missing data mount narrows the roots");
+  assert.deepEqual(sandboxRootsFromMounts({ Mounts: inspect.Mounts.slice(0, 2) }), ["/srv/claw2/agents"], "a missing data mount narrows the roots");
   assert.deepEqual(sandboxRootsFromMounts({ Mounts: [{ Type: "volume", Source: "claw2-agents", Destination: "/app/agents" }] }), [], "a named volume is not a host path");
   assert.deepEqual(sandboxRootsFromMounts({ Mounts: [{ Type: "bind", Source: "agents", Destination: "/app/agents" }] }), [], "a relative source is not a host path");
   assert.deepEqual(sandboxRootsFromMounts(null), []);
@@ -208,13 +208,13 @@ assert.equal(validateContainerCreateBody({ ...hardened, HostConfig: { ...hardene
   const derived = sandboxRootsFromMounts(inspect);
   const byMounts = structuredClone(hardened) as typeof hardened;
   (byMounts.HostConfig as Record<string, unknown>).Binds = [
-    "/srv/claw2public/agents:/app/agents:ro",
-    "/srv/claw2public/agents/output:/app/output",
-    "/srv/claw2public/data/egress-preload.cjs:/app/.claw2-egress-preload.cjs:ro",
+    "/srv/claw2/agents:/app/agents:ro",
+    "/srv/claw2/agents/output:/app/output",
+    "/srv/claw2/data/egress-preload.cjs:/app/.claw2-egress-preload.cjs:ro",
   ];
   assert.equal(validateContainerCreateBody(byMounts, derived).ok, true, "binds under the gateway's own trees pass");
   (byMounts.HostConfig as Record<string, unknown>).Binds = [
-    "/srv/claw2public/.claw2:/app/agents:ro",
+    "/srv/claw2/.claw2:/app/agents:ro",
     "/tmp/agents:/app/agents:ro",
   ];
   assert.equal(validateContainerCreateBody(byMounts, derived).ok, false, "other mounts of the gateway and foreign trees stay rejected");

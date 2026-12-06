@@ -65,10 +65,10 @@ try {
         res.end(JSON.stringify({
           Name: "/claw2",
           Mounts: [
-            { Type: "bind", Source: "/srv/claw2public/.claw2", Destination: "/app/.claw2" },
-            { Type: "bind", Source: "/srv/claw2public/data", Destination: "/app/data" },
+            { Type: "bind", Source: "/srv/claw2/.claw2", Destination: "/app/.claw2" },
+            { Type: "bind", Source: "/srv/claw2/data", Destination: "/app/data" },
             { Type: "bind", Source: "/etc/localtime", Destination: "/etc/localtime" },
-            { Type: "bind", Source: "/srv/claw2public/agents", Destination: "/app/agents" },
+            { Type: "bind", Source: "/srv/claw2/agents", Destination: "/app/agents" },
           ],
         }));
       } else if (req.url?.includes("/containers/json")) {
@@ -306,9 +306,9 @@ try {
     HostConfig: {
       ...hardened.HostConfig,
       Binds: [
-        "/srv/claw2public/agents:/app/agents:ro",
-        "/srv/claw2public/agents/output:/app/output",
-        "/srv/claw2public/data/egress-preload.cjs:/app/.claw2-egress-preload.cjs:ro",
+        "/srv/claw2/agents:/app/agents:ro",
+        "/srv/claw2/agents/output:/app/output",
+        "/srv/claw2/data/egress-preload.cjs:/app/.claw2-egress-preload.cjs:ro",
       ],
     },
   };
@@ -320,7 +320,7 @@ try {
   const r14b = await postTo(derivedBase, agentCreatePath, withBinds(["/tmp/agents:/app/agents:ro"]));
   assert.equal(r14b.status, 403, "binds outside the gateway's own trees stay rejected");
   assert.match(r14b.text, /outside the allowed sandbox roots/);
-  assert.equal((await postTo(derivedBase, agentCreatePath, withBinds(["/srv/claw2public/.claw2:/app/x:ro"]))).status, 403, "other mounts of the gateway are not sandbox roots");
+  assert.equal((await postTo(derivedBase, agentCreatePath, withBinds(["/srv/claw2/.claw2:/app/x:ro"]))).status, 403, "other mounts of the gateway are not sandbox roots");
   sandboxContainerAvailable = false;
   const r14c = await postTo(derivedBase, agentCreatePath, underRoots);
   assert.equal(r14c.status, 403, "unreadable gateway container fails closed");

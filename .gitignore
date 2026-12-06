@@ -36,8 +36,10 @@ pwa/android/keystore.properties
 pwa/android/*.keystore
 pwa/android/app/src/main/assets/public/
 
-# Local audit report (unpatched security findings — never publish)
-AUDIT.md
+# Local working documents (agent-facing) and audit reports — never
+# publish. Root-level *.md files are local by default: a new PUBLIC root
+# document must be added explicitly with `git add -f`.
+/*.md
 
 # ZCode session state
 .zcode/

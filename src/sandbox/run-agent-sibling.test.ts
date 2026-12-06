@@ -44,17 +44,17 @@ describe("parseSiblingMounts", () => {
 });
 
 const MOUNTS = new Map([
-  ["/app/agents", "/srv/claw2public/agents"],
-  ["/app/data", "/srv/claw2public/data"],
+  ["/app/agents", "/srv/claw2/agents"],
+  ["/app/data", "/srv/claw2/data"],
 ]);
 
 describe("mapSandboxPathToHost", () => {
   it("follows the gateway's mounts, not a host root", () => {
-    expect(mapSandboxPathToHost("/app/agents", MOUNTS, "/somewhere/else")).toBe("/srv/claw2public/agents");
-    expect(mapSandboxPathToHost("/app/agents/output", MOUNTS, "/somewhere/else")).toBe("/srv/claw2public/agents/output");
-    expect(mapSandboxPathToHost("/app/agents/uploads", MOUNTS, "/somewhere/else")).toBe("/srv/claw2public/agents/uploads");
+    expect(mapSandboxPathToHost("/app/agents", MOUNTS, "/somewhere/else")).toBe("/srv/claw2/agents");
+    expect(mapSandboxPathToHost("/app/agents/output", MOUNTS, "/somewhere/else")).toBe("/srv/claw2/agents/output");
+    expect(mapSandboxPathToHost("/app/agents/uploads", MOUNTS, "/somewhere/else")).toBe("/srv/claw2/agents/uploads");
     expect(mapSandboxPathToHost("/app/data/egress-preload.cjs", MOUNTS, "/somewhere/else")).toBe(
-      "/srv/claw2public/data/egress-preload.cjs"
+      "/srv/claw2/data/egress-preload.cjs"
     );
   });
 
@@ -62,7 +62,7 @@ describe("mapSandboxPathToHost", () => {
     const nested = new Map([...MOUNTS, ["/app/agents/output", "/srv/scratch/out"]]);
     expect(mapSandboxPathToHost("/app/agents/output", nested, "")).toBe("/srv/scratch/out");
     expect(mapSandboxPathToHost("/app/agents/output/a.txt", nested, "")).toBe("/srv/scratch/out/a.txt");
-    expect(mapSandboxPathToHost("/app/agents/web-search.js", nested, "")).toBe("/srv/claw2public/agents/web-search.js");
+    expect(mapSandboxPathToHost("/app/agents/web-search.js", nested, "")).toBe("/srv/claw2/agents/web-search.js");
   });
 
   it("does not match a path that merely shares a prefix", () => {
@@ -71,15 +71,15 @@ describe("mapSandboxPathToHost", () => {
   });
 
   it("falls back to CLAW2_SIBLING_HOST_ROOT only where no mount covers the path", () => {
-    expect(mapSandboxPathToHost("/app/output", MOUNTS, "/srv/claw2public")).toBe("/srv/claw2public/output");
-    expect(mapSandboxPathToHost("/app", new Map(), "/srv/claw2public")).toBe("/srv/claw2public");
-    expect(mapSandboxPathToHost("/app/agents", new Map(), "/srv/claw2public")).toBe("/srv/claw2public/agents");
+    expect(mapSandboxPathToHost("/app/output", MOUNTS, "/srv/claw2")).toBe("/srv/claw2/output");
+    expect(mapSandboxPathToHost("/app", new Map(), "/srv/claw2")).toBe("/srv/claw2");
+    expect(mapSandboxPathToHost("/app/agents", new Map(), "/srv/claw2")).toBe("/srv/claw2/agents");
   });
 
   it("refuses anything it cannot place", () => {
     expect(mapSandboxPathToHost("/app/output", MOUNTS, "")).toBeNull();
     expect(mapSandboxPathToHost("/app/output", new Map(), "")).toBeNull();
-    expect(mapSandboxPathToHost("/etc", MOUNTS, "/srv/claw2public")).toBeNull();
+    expect(mapSandboxPathToHost("/etc", MOUNTS, "/srv/claw2")).toBeNull();
     expect(mapSandboxPathToHost("/app", MOUNTS, "")).toBeNull();
   });
 });
