@@ -3,6 +3,68 @@
 All notable changes to claw2 are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.3] - 2026-12-06
+
+### Added
+
+- **LLM provider profiles in the cabinet settings.** A named provider
+  preset (label, endpoint, API key, model, thinking, system prompt
+  mode, max tokens) is stored under `llm.profiles`; activating one sets
+  `llm.activeProfile` and its values overlay the plain `llm.*` fields
+  when the configuration loads, so the chat runtime, the per-chat model
+  picker and the connection status follow the active profile without
+  changes to the rest of the system. Activation and switching apply at
+  once through dedicated endpoints — no settings-wide save needed. The
+  settings cabinet gains a "Provider profiles" block inside the LLM
+  fold: a profile list with an active badge, add/edit dialog and
+  delete; the model field stays free-text and gains a model list loaded
+  from the provider's `/models` endpoint (for a stored profile by its
+  saved data, for a new one by the typed endpoint and key). While a
+  profile is active the direct provider fields are disabled and marked
+  with the managing profile's name; without profiles the section works
+  as before. Profile API keys support the `env:VAR_NAME` configuration
+  form, are stored in the configuration file (or the per-user database
+  row) and are never returned by the API in the clear — the `***` mask
+  round-trips like every other credential. In hosted (registration)
+  mode profiles are per-tenant: the operator's profiles and keys are
+  never inherited by a tenant, a tenant's profile endpoint passes the
+  same public-address DNS check as a directly set `llm.baseURL`, and
+  the tenant key guards deny operator credentials on profile-driven
+  endpoints. New endpoints: `GET/POST/PATCH/DELETE /api/llm/profiles`,
+  `POST /api/llm/profiles/activate`, `GET /api/llm/models?profile=`
+  and `POST /api/llm/models` (endpoint preview before saving); every
+  mutation is appended to the audit journal (`llm_profile_*`).
+  Loopback profile addresses are mapped for the containerized delivery
+  the same way as `llm.baseURL`.
+
+### Security
+
+- **The provider model probe runs the outbound fetch guard on
+  tenant-owned endpoints.** Listing models of a stored profile or of a
+  caller-supplied endpoint in hosted mode now goes through
+  `fetchPublic`: the socket can only open to public addresses
+  (connect-time DNS check closes the check-then-connect gap), and the
+  redirect loop is walked manually — every hop re-checks the target,
+  non-http(s) redirect targets are refused, and an `Authorization`
+  header is dropped when a redirect changes origin, so a tenant's
+  provider key cannot leak to a host they did not configure.
+  Operator-owned endpoints (single-user desktop, loopback providers
+  included) keep the direct fetch.
+- **Bounded upstream responses and request payloads.** A model-list
+  answer is read with a 2 MB cap (declared `Content-Length` and the
+  actual stream), so a hostile provider cannot turn the gateway's
+  probe into a memory dump; the profile routes cap request bodies at
+  256 KB.
+- **Profile fields are size-capped and validated.** Name, model,
+  provider label, base URL, key and token limit have explicit maximums
+  (64 profiles per section), and a base URL must parse as http(s) —
+  violations answer 400 instead of landing silently in the
+  configuration file or the database row.
+- **Fail-closed hosted reads and writes.** When hosted mode is
+  intended but the database layer is unavailable, profile management
+  answers empty or refuses instead of falling back to the operator's
+  file configuration.
+
 ## [0.3.2] - 2026-12-06
 
 ### Security
