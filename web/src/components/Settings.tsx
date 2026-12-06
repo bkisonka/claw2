@@ -233,20 +233,18 @@ function SelectField({
   value,
   onChange,
   hint,
-  disabled,
   children,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   hint?: string;
-  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
     <label>
       <LabelText label={label} hint={hint} />
-      <select value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}>
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
         {children}
       </select>
     </label>
@@ -260,7 +258,6 @@ function Input({
   type = "text",
   placeholder,
   hint,
-  disabled,
 }: {
   label: string;
   value: string | number;
@@ -268,7 +265,6 @@ function Input({
   type?: string;
   placeholder?: string;
   hint?: string;
-  disabled?: boolean;
 }) {
   const v = value === undefined || value === null ? "" : String(value);
   return (
@@ -279,7 +275,6 @@ function Input({
         value={v}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        disabled={disabled}
       />
     </label>
   );
@@ -290,13 +285,11 @@ function Toggle({
   checked,
   onChange,
   hint,
-  disabled,
 }: {
   label: string;
   checked: boolean;
   onChange: (v: boolean) => void;
   hint?: string;
-  disabled?: boolean;
 }) {
   return (
     <label className="settings-toggle">
@@ -304,7 +297,6 @@ function Toggle({
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        disabled={disabled}
       />
       <LabelText label={label} hint={hint} />
     </label>
@@ -410,8 +402,6 @@ export function Settings() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null);
   const [remoteBusy, setRemoteBusy] = useState<"ddns" | "cert" | "https" | null>(null);
   const [openAtLogin, setOpenAtLoginState] = useState<boolean | null>(null);
-  /** Name of the active provider profile; set → direct llm fields are managed by it. */
-  const [managedProfileName, setManagedProfileName] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -558,7 +548,6 @@ export function Settings() {
 
   const checks = connectionMap(connStatus);
 
-  const llm = config.llm as Record<string, unknown> | undefined;
   const gateway = config.gateway as Record<string, unknown> | undefined;
   const auth = gateway?.auth as Record<string, unknown> | undefined;
   const vision = config.vision as Record<string, unknown> | undefined;
@@ -695,77 +684,6 @@ export function Settings() {
       <LlmProfileManager
         onToast={(type, text) => setToast({ type, text })}
         onChanged={() => setTimeout(() => void loadConnections(), 400)}
-        onActiveNameChange={setManagedProfileName}
-      />
-      {managedProfileName ? (
-        <p className="settings-profile-managed-note">
-          {t("settings.profiles.managedHint", { name: managedProfileName })}
-        </p>
-      ) : null}
-      <Input
-        label={t("settings.provider")}
-        value={(llm?.provider as string) ?? ""}
-        onChange={(v) => update(["llm", "provider"], v || undefined)}
-        hint={t("settings.providerHint")}
-        disabled={!!managedProfileName}
-      />
-      <Input
-        label={t("settings.model")}
-        value={(llm?.model as string) ?? ""}
-        onChange={(v) => update(["llm", "model"], v || undefined)}
-        hint={t("settings.modelHint")}
-        disabled={!!managedProfileName}
-      />
-      <Input
-        label={t("settings.baseUrl")}
-        value={(llm?.baseURL as string) ?? ""}
-        onChange={(v) => update(["llm", "baseURL"], v || undefined)}
-        placeholder={t("settings.baseUrlHint")}
-        hint={t("settings.baseUrlHint")}
-        disabled={!!managedProfileName}
-      />
-      <Input
-        label={t("settings.apiKey")}
-        type="password"
-        value={(llm?.apiKey as string) ?? ""}
-        onChange={(v) => update(["llm", "apiKey"], v || undefined)}
-        placeholder={llm?.apiKey === MASK ? MASK : ""}
-        hint={t("settings.apiKeyHint")}
-        disabled={!!managedProfileName}
-      />
-      <Toggle
-        label={t("settings.enableThinking")}
-        checked={!!llm?.enableThinking}
-        onChange={(v) => update(["llm", "enableThinking"], v)}
-        hint={t("settings.enableThinkingHint")}
-        disabled={!!managedProfileName}
-      />
-      <SelectField
-        label={t("settings.systemPromptMode")}
-        value={(llm?.systemPromptMode as string) ?? "full"}
-        onChange={(v) => update(["llm", "systemPromptMode"], v)}
-        hint={t("settings.systemPromptModeHint")}
-        disabled={!!managedProfileName}
-      >
-        <option value="full">full</option>
-        <option value="compact">compact</option>
-      </SelectField>
-      <Input
-        label={t("settings.maxTokens")}
-        value={llm?.maxTokens != null ? String(llm.maxTokens as number) : ""}
-        onChange={(v) => {
-          const trimmed = v.trim();
-          if (!trimmed) {
-            update(["llm", "maxTokens"], undefined);
-            return;
-          }
-          if (!/^\d+$/.test(trimmed)) return;
-          const n = Number(trimmed);
-          if (Number.isFinite(n) && n > 0) update(["llm", "maxTokens"], n);
-        }}
-        placeholder="2048"
-        hint={t("settings.maxTokensHint")}
-        disabled={!!managedProfileName}
       />
     </SettingsFold>
   );

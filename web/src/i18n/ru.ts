@@ -593,18 +593,12 @@ export const ru: Record<MessageKey, string> = {
   "settings.baseUrl": "Base URL",
   "settings.baseUrlHint": "OpenAI-compatible, напр. http://localhost:11434/v1 для Ollama",
   "settings.apiKey": "API Key",
-  "settings.apiKeyHint": "Секрет для LLM API. Уже сохранённый ключ показывается как ***; оставьте или вставьте новый.",
   "settings.enableThinking": "Включить thinking (reasoning)",
-  "settings.enableThinkingHint":
-    "Для MiniMax и похожих моделей лучше выключить — иначе в ответах могут пропадать куски текста.",
   "settings.systemPromptMode": "Режим системного промпта",
-  "settings.systemPromptModeHint": "full — полный системный промпт; compact — укороченный, чтобы экономить токены контекста.",
   "settings.maxTokens": "Макс. токенов ответа (LLM)",
-  "settings.maxTokensHint":
-    "Параметр llm.maxTokens → max_tokens в Chat Completions: лимит длины ответа модели за один ход. Пусто — без лимита (решает провайдер).",
   "settings.profiles.title": "Профили провайдеров",
   "settings.profiles.hint":
-    "Именованные заготовки провайдеров (адрес, ключ, модель). Активный профиль применяется сразу — без «Сохранить»; прямые поля ниже остаются запасом на случай, когда активного профиля нет.",
+    "Именованные заготовки провайдеров (адрес, ключ, модель). Активный профиль применяется сразу — без «Сохранить». Без активного профиля действует секция llm из файла конфигурации.",
   "settings.profiles.empty": "Профилей пока нет — добавьте первый, чтобы переключать провайдеров в один клик.",
   "settings.profiles.add": "Добавить профиль",
   "settings.profiles.active": "активный",
@@ -617,8 +611,6 @@ export const ru: Record<MessageKey, string> = {
   "settings.profiles.deleteConfirm": "Удалить профиль «{name}»?",
   "settings.profiles.created": "Профиль «{name}» создан.",
   "settings.profiles.saved": "Профиль «{name}» сохранён.",
-  "settings.profiles.managedHint":
-    "Поля провайдера ниже управляются активным профилем «{name}» и отключены. Отключите или удалите профиль, чтобы редактировать их снова.",
   "settings.profiles.dialogCreate": "Новый профиль провайдера",
   "settings.profiles.dialogEdit": "Изменение профиля",
   "settings.profiles.fieldName": "Название",

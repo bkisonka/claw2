@@ -4048,14 +4048,6 @@ body {
   color: var(--text-muted, #6b7280);
 }
 
-.settings-profile-managed-note {
-  margin: 0 0 1rem;
-  padding: 0.5rem 0.65rem;
-  border: 1px dashed var(--accent, #4c8dff);
-  border-radius: 8px;
-  font-size: 0.8rem;
-  color: var(--text-secondary, #ccc);
-}
 
 /* ---- Profile create/edit dialog ---- */
 

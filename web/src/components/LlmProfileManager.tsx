@@ -18,9 +18,6 @@ interface LlmProfileManagerProps {
   onToast: (type: "success" | "error", text: string) => void;
   /** After any mutation that changes the effective LLM (activate, delete). */
   onChanged: () => void;
-  /** Name of the active profile (null when none) — the parent disables the
-   * direct llm fields while a profile manages them. */
-  onActiveNameChange?: (name: string | null) => void;
 }
 
 function hostOf(baseURL: string | undefined): string {
@@ -35,7 +32,7 @@ function hostOf(baseURL: string | undefined): string {
 /** Provider profiles block inside the LLM settings: list + activate/switch,
  * add/edit/delete via the dialog. Mutations apply at once (dedicated API),
  * not through the settings Save button. */
-export function LlmProfileManager({ connIndicator, onToast, onChanged, onActiveNameChange }: LlmProfileManagerProps) {
+export function LlmProfileManager({ connIndicator, onToast, onChanged }: LlmProfileManagerProps) {
   const { t } = useI18n();
   const [profiles, setProfiles] = useState<LlmProfile[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -43,25 +40,17 @@ export function LlmProfileManager({ connIndicator, onToast, onChanged, onActiveN
   const [busyId, setBusyId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<LlmProfileDialogState | null>(null);
 
-  const notifyActive = useCallback(
-    (list: LlmProfile[], active: string | null) => {
-      onActiveNameChange?.(list.find((profile) => profile.id === active)?.name ?? null);
-    },
-    [onActiveNameChange]
-  );
-
   const load = useCallback(async () => {
     try {
       const result = await fetchLlmProfiles();
       setProfiles(result.profiles);
       setActiveId(result.activeProfile);
-      notifyActive(result.profiles, result.activeProfile);
     } catch (e) {
       onToast("error", e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [onToast, notifyActive]);
+  }, [onToast]);
 
   useEffect(() => {
     void load();
@@ -73,7 +62,6 @@ export function LlmProfileManager({ connIndicator, onToast, onChanged, onActiveN
     try {
       const result = await activateLlmProfile(profile.id);
       setActiveId(result.activeProfile);
-      notifyActive(profiles, result.activeProfile);
       onToast("success", t("settings.profiles.activated", { name: profile.name }));
       onChanged();
     } catch (e) {
@@ -91,7 +79,6 @@ export function LlmProfileManager({ connIndicator, onToast, onChanged, onActiveN
       const next = profiles.filter((item) => item.id !== profile.id);
       setProfiles(next);
       setActiveId(result.activeProfile);
-      notifyActive(next, result.activeProfile);
       onToast("success", t("settings.profiles.deleted", { name: profile.name }));
       onChanged();
     } catch (e) {

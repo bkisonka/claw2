@@ -591,18 +591,12 @@ export const en = {
   "settings.baseUrl": "Base URL",
   "settings.baseUrlHint": "OpenAI-compatible root, e.g. http://localhost:11434/v1 for Ollama",
   "settings.apiKey": "API Key",
-  "settings.apiKeyHint": "Secret for the LLM API. Shown as *** when already stored; leave unchanged or paste a new key.",
   "settings.enableThinking": "Enable thinking (reasoning)",
-  "settings.enableThinkingHint":
-    "For MiniMax and similar models keep this off — otherwise replies may lose chunks of text.",
   "settings.systemPromptMode": "System prompt mode",
-  "settings.systemPromptModeHint": "full keeps the complete system prompt; compact shortens it to save context tokens.",
   "settings.maxTokens": "Max response tokens (LLM)",
-  "settings.maxTokensHint":
-    "Maps to llm.maxTokens → max_tokens in Chat Completions: max length of the model reply per turn. Empty = no limit (provider default).",
   "settings.profiles.title": "Provider profiles",
   "settings.profiles.hint":
-    "Named presets for providers (endpoint, key, model). The active profile applies at once — no Save needed; the direct fields below stay as a fallback for when no profile is active.",
+    "Named presets for providers (endpoint, key, model). The active profile applies at once — no Save needed. Without an active profile, the plain llm section of the configuration file applies.",
   "settings.profiles.empty": "No profiles yet — add one to switch providers in a click.",
   "settings.profiles.add": "Add profile",
   "settings.profiles.active": "active",
@@ -615,8 +609,6 @@ export const en = {
   "settings.profiles.deleteConfirm": "Delete profile “{name}”?",
   "settings.profiles.created": "Profile “{name}” created.",
   "settings.profiles.saved": "Profile “{name}” saved.",
-  "settings.profiles.managedHint":
-    "The provider fields below are managed by the active profile “{name}” and are disabled. Deactivate or delete the profile to edit them again.",
   "settings.profiles.dialogCreate": "New provider profile",
   "settings.profiles.dialogEdit": "Edit profile",
   "settings.profiles.fieldName": "Name",
