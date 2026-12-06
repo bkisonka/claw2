@@ -49,30 +49,27 @@ UI language for the cabinet. Does not change the model’s reply language.
 
 ## LLM
 
-Without a working model, chat does not answer.
-
-| Field | Purpose |
-|-------|---------|
-| Provider | Logical id (`openai`, `ollama`, …) — defaults and compatibility |
-| Model | Name at the provider (`gpt-4o-mini`, `llama3.2`, …) |
-| Base URL | OpenAI-compatible API root (`https://api.openai.com/v1`, `http://127.0.0.1:11434/v1`) |
-| API Key | Secret; stored values show as `***` |
-| Thinking | Reasoning blocks when the model supports them |
-| System prompt mode | `full` — full prompt; `compact` — shorter, saves context |
-| Max response tokens | Cap on reply length |
-
-After changing key/URL — save and restart if needed; **Check connections** → LLM green.
+Without a working model, chat does not answer. Providers are managed
+through profiles.
 
 ### Provider profiles
 
 Named presets (name, provider, Base URL, key, model and parameters) stored under `llm.profiles` in the configuration. Activation is instant — a dedicated button, no settings-wide Save needed.
 
 - **Add profile** — fill the dialog fields; **Load models** pulls the list from the provider's `/models` (for a stored profile — by its saved data; for a new one — by the typed endpoint and key).
-- **Activate** — applies at once: the profile's values overlay the direct fields (model, endpoint, key); the per-chat model picker and the connection status follow the active profile.
+- **Activate** — applies at once: the profile's model, endpoint and key replace the base values; the per-chat model picker and the connection status follow the active profile.
 - **Edit** — the stored key shows as `***`; an empty field keeps the key, "Clear stored key" removes it on save.
-- **Delete** — deleting the active profile deactivates it: the direct fields below take over again.
+- **Delete** — deleting the active profile deactivates it.
 
-While a profile is active, the direct fields are disabled with a note naming the profile that manages them. Without profiles the section behaves as before.
+### Base values (configuration file)
+
+When no profile is active, the plain `llm` section of the configuration
+file applies: `provider` (logical id — `openai`, `ollama`, …), `model`,
+`baseURL` (OpenAI-compatible API root), `apiKey`, `enableThinking`,
+`systemPromptMode` (`full`/`compact`), `maxTokens`. These fields are not
+shown in the cabinet — edit the file directly (`env:` references work
+for keys) or create a profile. After a file change — restart;
+**Check connections** → LLM green.
 
 ---
 

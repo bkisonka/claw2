@@ -3,6 +3,17 @@
 All notable changes to claw2 are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **The cabinet settings no longer show the direct LLM provider
+  fields.** Provider profiles are the single way to manage providers in
+  the settings; the plain `llm` section of the configuration file stays
+  as the fallback when no profile is active (and remains editable in
+  the file, `env:` references included). The first-run setup screen is
+  unchanged.
+
 ## [0.3.3] - 2026-12-06
 
 ### Added
