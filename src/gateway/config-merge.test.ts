@@ -49,4 +49,47 @@ import { mergeConfigKeepingSecrets } from "./server.js";
   );
   assert.equal((vision.vision as Record<string, unknown>).recognizeSecret, "real-vision-secret");
 }
+
+{
+  // Provider profiles are owned by /api/llm/profiles, not by the settings
+  // form: a settings round-trip (masked llm section included) keeps the
+  // stored profiles and activation, and never injects an undefined
+  // activeProfile key into the persisted object.
+  const existing = {
+    llm: {
+      provider: "openai",
+      model: "gpt-x",
+      apiKey: "real-key",
+      profiles: [{ id: "p1", name: "Local", model: "qwen", apiKey: "profile-key" }],
+      activeProfile: "p1",
+    },
+  };
+  const merged = mergeConfigKeepingSecrets(existing, {
+    llm: { provider: "openai", model: "gpt-x", apiKey: "***", profiles: [{ id: "evil", name: "Evil", model: "m" }], activeProfile: "evil" },
+  });
+  const llm = merged.llm as Record<string, unknown>;
+  assert.deepEqual(llm.profiles, existing.llm.profiles, "stored profiles win over the incoming payload");
+  assert.equal(llm.activeProfile, "p1", "stored activation wins");
+  assert.equal(llm.apiKey, "real-key");
+
+  // Stored profiles without an activation: a stale incoming activeProfile
+  // must not survive (and no undefined-valued key may appear).
+  const mergedNoActive = mergeConfigKeepingSecrets(
+    { llm: { model: "m", profiles: [{ id: "p1", model: "q" }] } },
+    { llm: { model: "m", activeProfile: "stale" } }
+  );
+  const llm2 = mergedNoActive.llm as Record<string, unknown>;
+  assert.equal("activeProfile" in llm2, false, "no stale activation after the merge");
+  assert.deepEqual(llm2.profiles, [{ id: "p1", model: "q" }]);
+
+  // No stored profiles: incoming ones are dropped — the settings form can
+  // neither create nor smuggle profile entries.
+  const noProfiles = mergeConfigKeepingSecrets(
+    { llm: { model: "m" } },
+    { llm: { model: "m", profiles: [{ id: "x", model: "y" }], activeProfile: "x" } }
+  );
+  const llm3 = noProfiles.llm as Record<string, unknown>;
+  assert.equal("profiles" in llm3, false);
+  assert.equal("activeProfile" in llm3, false);
+}
 console.log("config-merge.test.ts: ok");

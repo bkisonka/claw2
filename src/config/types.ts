@@ -44,11 +44,36 @@ export interface SipRealtimeConfig {
 }
 
 /**
+ * A named provider preset ("profile"): an OpenAI-compatible endpoint with its
+ * own model and credentials. Stored under `llm.profiles`; activating one sets
+ * `llm.activeProfile` and its fields are overlaid onto `llm.*` at load time,
+ * so the rest of the runtime keeps reading the plain `llm` section.
+ */
+export interface LlmProfile {
+  /** Stable identifier (uuid), assigned by the server on creation. */
+  id: string;
+  /** Human-readable label shown in the settings UI. */
+  name: string;
+  /** Informational provider label ("openai", "openrouter", "ollama", …). */
+  provider?: string;
+  /** Chat model id as the provider expects it. */
+  model: string;
+  /** OpenAI-compatible base URL (with or without the /v1 suffix). */
+  baseURL?: string;
+  /** Provider API key; supports the `env:VAR_NAME` indirection. */
+  apiKey?: string;
+  enableThinking?: boolean;
+  systemPromptMode?: "full" | "compact";
+  maxTokens?: number;
+}
+
+/**
  * claw2 configuration (steps 1 and 2).
  */
 export interface Claw2Config {
   llm?: {
-    provider: "openai" | "openrouter";
+    /** Informational provider label; endpoints are OpenAI-compatible via baseURL. */
+    provider?: string;
     model: string;
     apiKey?: string;
     baseURL?: string;
@@ -60,6 +85,10 @@ export interface Claw2Config {
     enableThinking?: boolean;
     systemPromptMode?: "full" | "compact";
     maxTokens?: number;
+    /** Named provider presets; managed through /api/llm/profiles. */
+    profiles?: LlmProfile[];
+    /** `id` of the active profile; its fields overlay `llm.*` at load time. */
+    activeProfile?: string;
   };
   /**
    * Persona / character of the assistant (friendly helper by default).

@@ -62,6 +62,31 @@ import { loadConfig } from "./load.js";
   assert.equal((config as never as { llm: { baseURL: string } }).llm.baseURL, "http://127.0.0.1:7330/v1");
 }
 
+// 3b. Provider profiles: loopback URLs inside llm.profiles are mapped too —
+//     an activated profile materializes onto llm.baseURL after this pass, so
+//     an unmapped profile would point a containerized gateway at its own
+//     unreachable loopback. Public hosts stay untouched.
+{
+  __setInContainerForTest(true);
+  const config = {
+    llm: {
+      baseURL: "http://127.0.0.1:11434",
+      profiles: [
+        { id: "p1", name: "Local", model: "qwen", baseURL: "http://127.0.0.1:11434" },
+        { id: "p2", name: "Remote", model: "m", baseURL: "https://api.example.com/v1" },
+        { id: "p3", name: "NoUrl", model: "m" },
+      ],
+    },
+  } as never;
+  const changed = normalizeContainerServiceUrls(config);
+  assert.equal(changed, 2, `expected 2 rewrites (llm.baseURL + the profile), got ${changed}`);
+  const llm = (config as never as { llm: { baseURL: string; profiles: Array<{ baseURL?: string }> } }).llm;
+  assert.equal(llm.profiles[0]!.baseURL, "http://host.docker.internal:11434/");
+  assert.equal(llm.profiles[1]!.baseURL, "https://api.example.com/v1", "public host untouched");
+  assert.equal(llm.profiles[2]!.baseURL, undefined, "profile without baseURL untouched");
+  __setInContainerForTest(false);
+}
+
 // 4. End-to-end through loadConfig: written YAML keeps the portable form,
 //    the loaded (effective) config gets the container-correct one.
 {
@@ -83,6 +108,30 @@ import { loadConfig } from "./load.js";
     (await import("node:fs")).readFileSync(path, "utf-8"),
     /127\.0\.0\.1:7330/,
     "stored YAML must keep the operator's portable form"
+  );
+  rmSync(dir, { recursive: true, force: true });
+  __setInContainerForTest(false);
+}
+
+// 5. End-to-end with an activated profile: the materialized llm.baseURL is
+//    the mapped form, the YAML keeps 127.0.0.1 in both the plain field and
+//    the profile entry.
+{
+  __setInContainerForTest(true);
+  const dir = mkdtempSync(join(tmpdir(), "claw2-container-net-"));
+  const path = join(dir, "claw2.yaml");
+  writeFileSync(
+    path,
+    "llm:\n  provider: openai\n  model: base\n  baseURL: http://127.0.0.1:7330/v1\n  profiles:\n    - id: p1\n      name: Local\n      model: qwen\n      baseURL: http://127.0.0.1:11434\n  activeProfile: p1\n"
+  );
+  const config = loadConfig(path);
+  assert.equal(config.llm.baseURL, "http://host.docker.internal:11434/", "active profile materializes mapped");
+  assert.equal(config.llm.model, "qwen");
+  assert.equal(config.llm.profiles?.[0]?.baseURL, "http://host.docker.internal:11434/", "runtime profile mapped");
+  assert.match(
+    (await import("node:fs")).readFileSync(path, "utf-8"),
+    /127\.0\.0\.1:11434/,
+    "stored YAML keeps the portable profile form"
   );
   rmSync(dir, { recursive: true, force: true });
   __setInContainerForTest(false);

@@ -65,7 +65,7 @@ type UrlTargets = Record<string, string | undefined>;
  * changed (for the one-time startup log).
  */
 export function normalizeContainerServiceUrls(config: {
-  llm?: { baseURL?: string };
+  llm?: { baseURL?: string; profiles?: Array<{ baseURL?: string }> };
   llmBridge?: { url?: string };
   vision?: { recognizeUrl?: string };
   gateway?: { databaseUrl?: string };
@@ -95,7 +95,22 @@ export function normalizeContainerServiceUrls(config: {
     }
   };
 
-  apply(config.llm, "baseURL");
+  // config.llm carries profiles beyond the UrlTargets shape — the apply below
+  // only touches the baseURL key, so the narrowing cast is safe.
+  apply(config.llm as UrlTargets | undefined, "baseURL");
+  const llmProfiles = config.llm?.profiles;
+  if (Array.isArray(llmProfiles)) {
+    for (const profile of llmProfiles) {
+      if (!profile || typeof profile !== "object") continue;
+      const value = (profile as { baseURL?: unknown }).baseURL;
+      if (typeof value !== "string") continue;
+      const mapped = mapLoopbackToHostGateway(value);
+      if (mapped && mapped !== value) {
+        (profile as { baseURL?: string }).baseURL = mapped;
+        changed++;
+      }
+    }
+  }
   apply(config.llmBridge, "url");
   apply(config.vision, "recognizeUrl");
   apply(config.gateway, "databaseUrl");

@@ -6,13 +6,15 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, lstatSync, readdirSync, unlinkSync, constants as fsConstants } from "node:fs";
 import { isIP } from "node:net";
 import { resolveCorsAllowOrigin } from "./cors.js";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { dirname, join, relative, resolve, extname, isAbsolute } from "node:path";
 import { saveUploadedDocuments, type IncomingDocument } from "./documents.js";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import type { Claw2Config } from "../config/types.js";
+import type { Claw2Config, LlmProfile } from "../config/types.js";
 import { applyUserConfigPolicy } from "../config/user-config-policy.js";
+import { applyActiveLlmProfile, normalizeLlmProfiles, stripInheritedLlmProfiles, tenantOwnsLlmViaProfiles, LLM_PROFILE_LIMITS } from "../config/llm-profiles.js";
 import { assertPublicUrl } from "../security/url-guard.js";
+import { fetchPublic } from "../security/public-fetch.js";
 import { FILES_TOKEN_TTL_MS, filesReadPath, signFilesToken, verifyFilesToken } from "./files-token.js";
 import { getConfigPath, loadConfig, loadConfigRaw } from "../config/load.js";
 import { resetMemoryStore } from "../memory/index.js";
@@ -233,6 +235,128 @@ function maskSecrets(obj: unknown): unknown {
   return out;
 }
 
+/** Strip trailing slashes and make sure the endpoint carries its /v1 suffix
+ * (the form the SSRF gate and the models probe expect). */
+function toV1EndpointBase(baseURL: string): string {
+  const normalized = baseURL.trim().replace(/\/+$/, "");
+  return /\/v\d+$/.test(normalized) ? normalized : `${normalized}/v1`;
+}
+
+/** Image/audio/embedding model ids that must not show up in the chat-model
+ * dropdown (same filter for the active provider and for profiles). */
+const NON_CHAT_MODEL = /whisper|tts[-_]|dall-e|dalle|stable-diffusion|flux|midjourney|imagen|embedding|bge-|e5-|assembly|transcri|sora|veo-|txt2img|sdxl|gpt-image|gemini-.*image|z-image/i;
+
+/** A model-list answer is a few kilobytes; a hostile provider must not turn
+ * the gateway's probe into a memory dump. */
+const MODELS_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
+const MODELS_MAX_REDIRECTS = 5;
+/** Profile payloads are tiny (id + a dozen fields); a small request cap keeps
+ * a client from bloating the YAML/DB config row with megabytes of profiles. */
+const LLM_PROFILE_BODY_LIMIT_BYTES = 256 * 1024;
+
+/** Structural view of a fetch Response (global fetch and undici both fit). */
+type ModelsHttpResponse = {
+  ok: boolean;
+  status: number;
+  headers: { get(name: string): string | null };
+  body: ReadableStream<Uint8Array> | null;
+};
+
+/** Read the response body with a hard byte cap (content-length first, then
+ * the actual stream). Throws when the cap is exceeded. */
+async function readTextWithLimit(res: ModelsHttpResponse, cap: number): Promise<string> {
+  const declared = Number(res.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declared) && declared > cap) {
+    throw new Error(`upstream response exceeds ${cap} bytes`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value?.byteLength ?? 0;
+    if (total > cap) {
+      void reader.cancel().catch(() => {});
+      throw new Error(`upstream response exceeds ${cap} bytes`);
+    }
+    if (value) chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf-8");
+}
+
+/** Guarded fetch loop for tenant-owned endpoints: every hop passes
+ * fetchPublic's literal-IP check and the guarded connect-time DNS lookup,
+ * and a redirect that changes origin drops the Authorization header (the
+ * tenant's key must not leak to a host they did not configure). */
+async function fetchPublicModels(
+  url: string,
+  headers: Record<string, string>
+): Promise<ModelsHttpResponse> {
+  let current = url;
+  let authorization: string | undefined = headers.Authorization;
+  for (let hop = 0; hop <= MODELS_MAX_REDIRECTS; hop++) {
+    const res = (await fetchPublic(current, {
+      headers: authorization ? { Authorization: authorization } : {},
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    })) as unknown as ModelsHttpResponse;
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) return res;
+    void res.body?.cancel().catch(() => {});
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      return res;
+    }
+    if (next.protocol !== "http:" && next.protocol !== "https:") {
+      throw new Error("blocked: only http and https redirect targets allowed");
+    }
+    if (next.origin !== new URL(current).origin) authorization = undefined;
+    current = next.toString();
+  }
+  throw new Error(`too many redirects (max ${MODELS_MAX_REDIRECTS})`);
+}
+
+/** Probe the provider's /v1/models with the given credentials. Network and
+ * parsing failures degrade to { ok: false } with a short error excerpt.
+ * `guarded: true` routes the fetch through fetchPublic (tenant-owned URLs);
+ * `false` keeps plain fetch so operator-local providers (Ollama, LM Studio)
+ * keep working on the operator's own machine. */
+async function fetchUpstreamModels(
+  baseURL: string,
+  apiKey: string,
+  guarded: boolean
+): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> {
+  const modelsUrl = `${toV1EndpointBase(baseURL)}/models`;
+  const headers: Record<string, string> = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  try {
+    const upstream: ModelsHttpResponse = guarded
+      ? await fetchPublicModels(modelsUrl, headers)
+      : ((await fetch(modelsUrl, { headers, signal: AbortSignal.timeout(20_000) })) as unknown as ModelsHttpResponse);
+    const rawText = await readTextWithLimit(upstream, MODELS_BODY_LIMIT_BYTES);
+    if (!upstream.ok) {
+      return { ok: false, error: rawText.slice(0, 300) || `HTTP ${upstream.status}` };
+    }
+    let parsed: { data?: Array<{ id?: string }> } = {};
+    try {
+      parsed = JSON.parse(rawText) as typeof parsed;
+    } catch {
+      return { ok: false, error: "Invalid models response" };
+    }
+    const ids = (parsed.data ?? [])
+      .map((m) => (typeof m.id === "string" ? m.id.trim() : ""))
+      .filter((id) => id && !NON_CHAT_MODEL.test(id));
+    ids.sort((a, b) => a.localeCompare(b));
+    return { ok: true, models: ids };
+  } catch (err) {
+    return { ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 300) };
+  }
+}
+
 /**
  * Deep merging: base + overrides. Values ​​from overrides overwrite base.
  * Used to obtain an effective config (file as a base, user_config from the database - overrides).
@@ -268,21 +392,29 @@ function deepMergeConfig(
 
 /** Effective config for a request: file (template) + user config from the database.
  * User config passes the security policy filter first (config/user-config-policy.ts):
- * a registered user must not be able to override sandbox/fs/auth/channels policy. */
+ * a registered user must not be able to override sandbox/fs/auth/channels policy.
+ * LLM profiles are per-tenant: the operator's ones are stripped unless the
+ * tenant carries their own, then the active profile overlays llm.* before the
+ * secret guards run. */
 function getEffectiveConfig(
   fileConfig: Claw2Config,
   userConfig: Record<string, unknown> | null | undefined
 ): Claw2Config {
   const allowed = applyUserConfigPolicy(userConfig);
   if (!allowed || Object.keys(allowed).length === 0) {
+    // A tenant without own config rows uses the operator's defaults (existing
+    // semantics); the profiles API only ever reads the user's own DB row, so
+    // the operator's profile list itself never reaches them.
     return fileConfig;
   }
   const merged = deepMergeConfig(
     fileConfig as unknown as Record<string, unknown>,
     allowed
   ) as unknown as Claw2Config;
-  applyTenantSecretGuards(merged, allowed as Partial<Claw2Config>);
-  return merged;
+  stripInheritedLlmProfiles(merged, allowed);
+  const materialized = applyActiveLlmProfile(merged);
+  applyTenantSecretGuards(materialized, allowed as Partial<Claw2Config>);
+  return materialized;
 }
 
 /**
@@ -310,9 +442,14 @@ async function assertTenantLlmEndpointPublic(
   const allowed = applyUserConfigPolicy(userConfig);
   const llm = allowed?.llm as { baseURL?: unknown } | undefined;
   const raw = llm?.baseURL;
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  const normalized = raw.trim().replace(/\/+$/, "");
-  const url = /\/v\d+$/.test(normalized) ? normalized : `${normalized}/v1`;
+  const tenantOwnsUrl = (typeof raw === "string" && !!raw.trim()) || tenantOwnsLlmViaProfiles(allowed);
+  if (!tenantOwnsUrl) return null;
+  // A profile-managed endpoint lives in the effective (materialized) llm
+  // section; a directly set llm.baseURL survives materialization unchanged.
+  // Either way the URL the gateway will actually fetch is effective.llm.baseURL.
+  const effectiveUrl = typeof effective.llm?.baseURL === "string" ? effective.llm.baseURL.trim() : "";
+  if (!effectiveUrl) return null;
+  const url = toV1EndpointBase(effectiveUrl);
   const guard = await assertPublicUrl(url, false);
   return guard.ok ? null : `llm.baseURL is not allowed: ${guard.error}`;
 }
@@ -330,6 +467,19 @@ function applyTenantSecretGuards(merged: Claw2Config, overrides: Partial<Claw2Co
     if (merged.llm && typeof merged.llm === "object") {
       (merged.llm as Record<string, unknown>).apiKey = "";
     }
+  }
+  // A tenant-managed profile points the provider at the tenant's own
+  // endpoint: materialization has already placed the profile's values on
+  // llm.*, so an empty effective key means the endpoint must run keyless
+  // rather than with the operator's env key.
+  if (
+    tenantOwnsLlmViaProfiles(overrides as Record<string, unknown>) &&
+    typeof merged.llm?.baseURL === "string" &&
+    merged.llm.baseURL.trim() &&
+    !merged.llm.apiKey?.trim()
+  ) {
+    (merged.llm as { noOperatorApiKeyFallback?: boolean }).noOperatorApiKeyFallback = true;
+    (merged.llm as { apiKey?: string }).apiKey = "";
   }
   const voice = overrides.voice as Record<string, unknown> | undefined;
   if (voice && typeof voice === "object") {
@@ -469,6 +619,20 @@ export function mergeConfigKeepingSecrets(
     const inApiKey = (out.llm as Record<string, unknown>).apiKey;
     if (exApiKey && (inApiKey === MASK || inApiKey === undefined)) {
       (out.llm as Record<string, unknown>).apiKey = exApiKey;
+    }
+    // llm.profiles / llm.activeProfile are owned by /api/llm/profiles, not by
+    // the settings form. The stored values always win over the incoming
+    // payload, so a settings round-trip (masked keys included) can neither
+    // overwrite nor drop them.
+    const exLlm = existing.llm as Record<string, unknown>;
+    const inLlm = out.llm as Record<string, unknown>;
+    if (exLlm.profiles !== undefined) {
+      inLlm.profiles = exLlm.profiles;
+      if (exLlm.activeProfile !== undefined) inLlm.activeProfile = exLlm.activeProfile;
+      else delete inLlm.activeProfile;
+    } else {
+      delete inLlm.profiles;
+      delete inLlm.activeProfile;
     }
   }
   const exCoding = (existing.agentSelection as Record<string, unknown> | undefined)?.codingModel as Record<string, unknown> | undefined;
@@ -3434,6 +3598,187 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return { ok: true, source: "file" };
     }
 
+    /** The user's own llm section for provider-profile management: the DB row
+     * in hosted mode, the YAML file in single-user mode. A hosted user with
+     * no own rows starts empty — the operator's file profiles are never a
+     * base for tenant mutations and are never listed to them. */
+    async function readOwnLlmProfiles(): Promise<{ profiles: LlmProfile[]; activeProfile: string | undefined }> {
+      const repo = isRegistrationMode(config) && userId !== "default" ? getAuthRepo(config) : null;
+      if (repo) {
+        const userConfig = await repo.getUserConfig(userId);
+        const llm =
+          userConfig && typeof userConfig === "object" && !Array.isArray(userConfig)
+            ? (userConfig as Record<string, unknown>).llm
+            : undefined;
+        const section = llm && typeof llm === "object" && !Array.isArray(llm) ? (llm as Record<string, unknown>) : {};
+        return {
+          profiles: normalizeLlmProfiles(section.profiles) ?? [],
+          activeProfile: typeof section.activeProfile === "string" && section.activeProfile.trim() ? section.activeProfile.trim() : undefined,
+        };
+      }
+      if (isRegistrationIntended(config)) {
+        // Fail-closed: a half-configured hosted setup (repo unavailable)
+        // must not fall through to the operator's file profiles for what
+        // still authenticates as a tenant.
+        return { profiles: [], activeProfile: undefined };
+      }
+      const raw = loadConfigRaw(getConfigPath());
+      return {
+        profiles: normalizeLlmProfiles(raw.llm?.profiles) ?? [],
+        activeProfile: typeof raw.llm?.activeProfile === "string" && raw.llm.activeProfile.trim() ? raw.llm.activeProfile.trim() : undefined,
+      };
+    }
+
+    /** Persist profiles + activeProfile into the user's own llm section,
+     * leaving every other llm field untouched. On the file path this also
+     * hot-reloads the runtime config (loadConfig materializes the active
+     * profile onto llm.*). */
+    async function writeOwnLlmProfiles(
+      profiles: LlmProfile[],
+      activeProfile: string | undefined
+    ): Promise<{ ok: true; source: "db" | "file" } | { ok: false; error: string }> {
+      const repo = isRegistrationMode(config) && userId !== "default" ? getAuthRepo(config) : null;
+      if (repo) {
+        const existing = await repo.getUserConfig(userId);
+        const record =
+          existing && typeof existing === "object" && !Array.isArray(existing)
+            ? ({ ...(existing as Record<string, unknown>) })
+            : {};
+        const llm = record.llm && typeof record.llm === "object" && !Array.isArray(record.llm)
+          ? ({ ...(record.llm as Record<string, unknown>) })
+          : {};
+        llm.profiles = profiles;
+        if (activeProfile) llm.activeProfile = activeProfile;
+        else delete llm.activeProfile;
+        record.llm = llm;
+        await repo.setUserConfig(userId, record);
+        invalidateUserConfigCache(userId);
+        return { ok: true, source: "db" };
+      }
+      if (isRegistrationIntended(config)) {
+        // Same fail-closed rule as the reader: no file fallback in a
+        // half-configured hosted setup.
+        return { ok: false, error: "hosted mode is not fully configured" };
+      }
+      const configPath = getConfigPath();
+      let data: Record<string, unknown>;
+      if (existsSync(configPath)) {
+        try {
+          data = { ...((parseYaml(readFileSync(configPath, "utf-8")) as Record<string, unknown>) ?? {}) };
+        } catch {
+          data = { ...(config as unknown as Record<string, unknown>) };
+        }
+      } else {
+        data = { ...(config as unknown as Record<string, unknown>) };
+      }
+      const llm = data.llm && typeof data.llm === "object" && !Array.isArray(data.llm)
+        ? ({ ...(data.llm as Record<string, unknown>) })
+        : {};
+      llm.profiles = profiles;
+      if (activeProfile) llm.activeProfile = activeProfile;
+      else delete llm.activeProfile;
+      data.llm = llm;
+      mkdirSync(dirname(configPath), { recursive: true });
+      writeFileSync(configPath, stringifyYaml(data), "utf-8");
+      configRef.current = loadConfig(configPath);
+      resetMemoryStore();
+      return { ok: true, source: "file" };
+    }
+
+    /** Client-facing profile view: the key becomes the *** sentinel, absent
+     * keys are dropped so the UI can show "not set". */
+    function maskProfileForClient(profile: LlmProfile): Record<string, unknown> {
+      const { apiKey, ...rest } = profile;
+      return apiKey ? { ...rest, apiKey: MASK } : rest;
+    }
+
+    /** Validate create/update input into a LlmProfile. Update semantics:
+     * `name`/`model` are required; an optional field absent from the input
+     * keeps its stored value, an empty string clears it, and an apiKey of
+     * the *** sentinel keeps the stored key. The id comes from `existing`
+     * on update and is generated on create. Field size caps follow
+     * LLM_PROFILE_LIMITS — violations are 400s, not silent truncation. */
+    function parseLlmProfileInput(
+      data: Record<string, unknown>,
+      existing?: LlmProfile
+    ): { profile: LlmProfile } | { error: string } {
+      const name = typeof data.name === "string" ? data.name.trim() : "";
+      const model = typeof data.model === "string" ? data.model.trim() : "";
+      if (!name) return { error: "name is required" };
+      if (name.length > LLM_PROFILE_LIMITS.name) return { error: `name is too long (max ${LLM_PROFILE_LIMITS.name})` };
+      if (!model) return { error: "model is required" };
+      if (model.length > LLM_PROFILE_LIMITS.model) return { error: `model is too long (max ${LLM_PROFILE_LIMITS.model})` };
+      const profile: LlmProfile = { id: existing?.id ?? randomUUID(), name, model };
+
+      // Optional string: absent → keep stored, non-empty → set, else clear.
+      const applyOptionalString = (key: "provider" | "baseURL", stored: string | undefined, cap: number): string | null => {
+        if (!(key in data)) {
+          if (stored) profile[key] = stored;
+          return null;
+        }
+        const value = typeof data[key] === "string" ? (data[key] as string).trim() : "";
+        if (!value) return null;
+        if (value.length > cap) return `${key} is too long (max ${cap})`;
+        profile[key] = value;
+        return null;
+      };
+      const providerError = applyOptionalString("provider", existing?.provider, LLM_PROFILE_LIMITS.provider);
+      if (providerError) return { error: providerError };
+      const baseURLFieldError = applyOptionalString("baseURL", existing?.baseURL, LLM_PROFILE_LIMITS.baseURL);
+      if (baseURLFieldError) return { error: baseURLFieldError };
+      if (profile.baseURL) {
+        try {
+          const parsedUrl = new URL(profile.baseURL);
+          if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+            return { error: "baseURL must be an http(s) URL" };
+          }
+        } catch {
+          return { error: "baseURL must be a valid URL" };
+        }
+      }
+
+      if ("apiKey" in data) {
+        const rawKey = typeof data.apiKey === "string" ? data.apiKey : "";
+        if (rawKey === MASK && existing?.apiKey) profile.apiKey = existing.apiKey;
+        else if (rawKey.trim()) {
+          if (rawKey.trim().length > LLM_PROFILE_LIMITS.apiKey) {
+            return { error: `apiKey is too long (max ${LLM_PROFILE_LIMITS.apiKey})` };
+          }
+          profile.apiKey = rawKey.trim();
+        }
+      } else if (existing?.apiKey) {
+        profile.apiKey = existing.apiKey;
+      }
+
+      if ("enableThinking" in data) {
+        if (typeof data.enableThinking === "boolean") profile.enableThinking = data.enableThinking;
+      } else if (typeof existing?.enableThinking === "boolean") {
+        profile.enableThinking = existing.enableThinking;
+      }
+
+      if ("systemPromptMode" in data) {
+        if (data.systemPromptMode === "full" || data.systemPromptMode === "compact") {
+          profile.systemPromptMode = data.systemPromptMode;
+        }
+      } else if (existing?.systemPromptMode) {
+        profile.systemPromptMode = existing.systemPromptMode;
+      }
+
+      if ("maxTokens" in data) {
+        if (data.maxTokens !== null && data.maxTokens !== "") {
+          const n = typeof data.maxTokens === "number" ? data.maxTokens : Number(String(data.maxTokens).trim());
+          if (!Number.isFinite(n) || n <= 0) return { error: "maxTokens must be a positive number" };
+          if (Math.floor(n) > LLM_PROFILE_LIMITS.maxTokens) {
+            return { error: `maxTokens is too large (max ${LLM_PROFILE_LIMITS.maxTokens})` };
+          }
+          profile.maxTokens = Math.floor(n);
+        }
+      } else if (typeof existing?.maxTokens === "number") {
+        profile.maxTokens = existing.maxTokens;
+      }
+      return { profile };
+    }
+
     if (req.method === "GET" && p === "/api/agents") {
       try {
         const ctx = await resolveWritableConfigContext();
@@ -3801,9 +4146,18 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
             // happens only in loadConfig for runtime consumers.
             // Hosted mode: the tenant template is policy-filtered too — the
             // operator's file config must not leak sandbox/channel topology.
-            payload = maskSecrets(
-              applyUserConfigPolicy(loadConfigRaw(getConfigPath()) as Record<string, unknown>) ?? {}
-            ) as Record<string, unknown>;
+            const template = (applyUserConfigPolicy(
+              loadConfigRaw(getConfigPath()) as Record<string, unknown>
+            ) ?? {}) as Record<string, unknown>;
+            // The operator's provider profiles are theirs alone: the tenant
+            // template starts without them (the profiles API reads the user's
+            // own DB row only).
+            if (template.llm && typeof template.llm === "object") {
+              const templateLlm = template.llm as Record<string, unknown>;
+              delete templateLlm.profiles;
+              delete templateLlm.activeProfile;
+            }
+            payload = maskSecrets(template) as Record<string, unknown>;
             source = "file";
           }
         } else {
@@ -4399,67 +4753,302 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       }
       return;
     }
+    if (p === "/api/llm/profiles" || p === "/api/llm/profiles/activate") {
+      // Per-user provider profiles; hosted tenants manage their own rows.
+      if (isRegistrationMode(config) && userId === "default") {
+        res.writeHead(401, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Unauthorized", code: "auth_required" }));
+        return;
+      }
+      try {
+        if (req.method === "GET" && p === "/api/llm/profiles") {
+          const state = await readOwnLlmProfiles();
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(
+            JSON.stringify({
+              profiles: state.profiles.map(maskProfileForClient),
+              activeProfile: state.activeProfile ?? null,
+            })
+          );
+          return;
+        }
+        if (req.method === "POST" && p === "/api/llm/profiles") {
+          const body = await parseBody(req, LLM_PROFILE_BODY_LIMIT_BYTES);
+          const data = (body ? JSON.parse(body) : {}) as Record<string, unknown>;
+          const parsed = parseLlmProfileInput(data);
+          if ("error" in parsed) {
+            res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: parsed.error }));
+            return;
+          }
+          const state = await readOwnLlmProfiles();
+          if (state.profiles.length >= LLM_PROFILE_LIMITS.count) {
+            res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: `too many profiles (max ${LLM_PROFILE_LIMITS.count})` }));
+            return;
+          }
+          const saved = await writeOwnLlmProfiles([...state.profiles, parsed.profile], state.activeProfile);
+          if (!saved.ok) {
+            res.writeHead(401, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: saved.error, code: "auth_required" }));
+            return;
+          }
+          auditLog(config, {
+            type: "llm_profile_created",
+            details: { source: saved.source, userId, profileId: parsed.profile.id },
+          });
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(
+            JSON.stringify({
+              profile: maskProfileForClient(parsed.profile),
+              activeProfile: state.activeProfile ?? null,
+              _source: saved.source,
+            })
+          );
+          return;
+        }
+        if (req.method === "PATCH" && p === "/api/llm/profiles") {
+          const body = await parseBody(req, LLM_PROFILE_BODY_LIMIT_BYTES);
+          const data = (body ? JSON.parse(body) : {}) as Record<string, unknown>;
+          const id = typeof data.id === "string" ? data.id.trim() : "";
+          if (!id) {
+            res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "id is required" }));
+            return;
+          }
+          const state = await readOwnLlmProfiles();
+          const existing = state.profiles.find((profile) => profile.id === id);
+          if (!existing) {
+            res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "profile not found" }));
+            return;
+          }
+          const parsed = parseLlmProfileInput(data, existing);
+          if ("error" in parsed) {
+            res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: parsed.error }));
+            return;
+          }
+          const next = state.profiles.map((profile) => (profile.id === id ? parsed.profile : profile));
+          const saved = await writeOwnLlmProfiles(next, state.activeProfile);
+          if (!saved.ok) {
+            res.writeHead(401, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: saved.error, code: "auth_required" }));
+            return;
+          }
+          auditLog(config, {
+            type: "llm_profile_updated",
+            details: { source: saved.source, userId, profileId: id },
+          });
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(
+            JSON.stringify({
+              profile: maskProfileForClient(parsed.profile),
+              activeProfile: state.activeProfile ?? null,
+              _source: saved.source,
+            })
+          );
+          return;
+        }
+        if (req.method === "DELETE" && p === "/api/llm/profiles") {
+          const body = await parseBody(req, LLM_PROFILE_BODY_LIMIT_BYTES);
+          const data = (body ? JSON.parse(body) : {}) as Record<string, unknown>;
+          const id = typeof data.id === "string" ? data.id.trim() : "";
+          if (!id) {
+            res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "id is required" }));
+            return;
+          }
+          const state = await readOwnLlmProfiles();
+          const next = state.profiles.filter((profile) => profile.id !== id);
+          if (next.length === state.profiles.length) {
+            res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "profile not found" }));
+            return;
+          }
+          // Deleting the active profile deactivates: the plain llm fields take over.
+          const activeProfile = state.activeProfile === id ? undefined : state.activeProfile;
+          const saved = await writeOwnLlmProfiles(next, activeProfile);
+          if (!saved.ok) {
+            res.writeHead(401, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: saved.error, code: "auth_required" }));
+            return;
+          }
+          auditLog(config, {
+            type: "llm_profile_deleted",
+            details: { source: saved.source, userId, profileId: id, wasActive: state.activeProfile === id },
+          });
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ ok: true, activeProfile: activeProfile ?? null, _source: saved.source }));
+          return;
+        }
+        if (req.method === "POST" && p === "/api/llm/profiles/activate") {
+          const body = await parseBody(req, LLM_PROFILE_BODY_LIMIT_BYTES);
+          const data = (body ? JSON.parse(body) : {}) as Record<string, unknown>;
+          const id = typeof data.id === "string" ? data.id.trim() : "";
+          if (!id) {
+            res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "id is required" }));
+            return;
+          }
+          const state = await readOwnLlmProfiles();
+          if (!state.profiles.some((profile) => profile.id === id)) {
+            res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "profile not found" }));
+            return;
+          }
+          const saved = await writeOwnLlmProfiles(state.profiles, id);
+          if (!saved.ok) {
+            res.writeHead(401, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: saved.error, code: "auth_required" }));
+            return;
+          }
+          auditLog(config, {
+            type: "llm_profile_activated",
+            details: { source: saved.source, userId, profileId: id },
+          });
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ ok: true, activeProfile: id, _source: saved.source }));
+          return;
+        }
+        res.writeHead(405, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+      } catch (err) {
+        console.error("[gateway] llm/profiles error:", err);
+        res.writeHead(500, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+      return;
+    }
     if (req.method === "GET" && p === "/api/llm/models") {
       try {
         const repo = isRegistrationMode(config) && userId !== "default" ? getAuthRepo(config) : null;
         let effective = config;
+        let tenantLlmOverrides = false;
         if (repo) {
           const userConfig = await getCachedUserConfig(repo, userId);
           effective = getEffectiveConfig(config, userConfig);
+          const allowed = applyUserConfigPolicy(userConfig);
+          // The guarded fetch path applies only when the tenant owns the URL
+          // the gateway is about to fetch: their own llm.baseURL, or an own
+          // profile. A tenant who merely picked a model (llm.model) did not
+          // take over the endpoint — the operator's URL (loopback included)
+          // is fetched as before.
+          const ownLlm = (allowed as { llm?: Record<string, unknown> } | null)?.llm;
+          const ownUrl = typeof ownLlm?.baseURL === "string" && !!ownLlm.baseURL.trim();
+          tenantLlmOverrides = !!ownLlm && (ownUrl || tenantOwnsLlmViaProfiles(allowed));
         }
-        const tenantEndpointError = await assertTenantLlmEndpointPublic(config, userId, effective);
-        if (tenantEndpointError) {
-          res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
-          res.end(JSON.stringify({ error: tenantEndpointError, code: "endpoint_not_allowed", models: [] }));
-          return;
+        // ?profile=<id> lists models of one stored profile (the dialog's model
+        // dropdown); without it — the effective (materialized) llm section.
+        const profileId = new URLSearchParams(req.url?.split("?", 2)[1] ?? "").get("profile");
+        let baseURL = "";
+        let apiKey = "";
+        let current = "";
+        if (profileId) {
+          const state = await readOwnLlmProfiles();
+          const profile = state.profiles.find((candidate) => candidate.id === profileId);
+          if (!profile) {
+            res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "profile not found", models: [], current: "" }));
+            return;
+          }
+          baseURL = (profile.baseURL?.trim() || process.env.OPENAI_BASE_URL?.trim() || "").replace(/\/+$/, "");
+          // The profile's key or none — never the operator's/env fallback:
+          // a tenant-owned profile endpoint must not receive it either.
+          apiKey = profile.apiKey?.trim() || "";
+          current = profile.model.trim();
+          if (isRegistrationMode(config)) {
+            // Same SSRF gate as the tenant's llm.baseURL: this URL is fetched
+            // by the gateway.
+            if (!baseURL) {
+              res.writeHead(503, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+              res.end(JSON.stringify({ error: "profile baseURL not configured", models: [], current }));
+              return;
+            }
+            const guard = await assertPublicUrl(toV1EndpointBase(baseURL), false);
+            if (!guard.ok) {
+              res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+              res.end(JSON.stringify({ error: `llm.baseURL is not allowed: ${guard.error}`, code: "endpoint_not_allowed", models: [], current }));
+              return;
+            }
+          }
+        } else {
+          const tenantEndpointError = await assertTenantLlmEndpointPublic(config, userId, effective);
+          if (tenantEndpointError) {
+            res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: tenantEndpointError, code: "endpoint_not_allowed", models: [] }));
+            return;
+          }
+          const llm = effective.llm;
+          baseURL = (llm?.baseURL?.trim() || process.env.OPENAI_BASE_URL?.trim() || "").replace(/\/+$/, "");
+          // resolveLlmApiKey honors the tenant guard (noOperatorApiKeyFallback):
+          // a user-pointed provider never receives the operator's env key here.
+          apiKey = resolveLlmApiKey(effective);
+          current = typeof llm?.model === "string" ? llm.model.trim() : "";
         }
-        const llm = effective.llm;
-        const baseURL = (llm?.baseURL?.trim() || process.env.OPENAI_BASE_URL?.trim() || "").replace(/\/+$/, "");
-        // resolveLlmApiKey honors the tenant guard (noOperatorApiKeyFallback):
-        // a user-pointed provider never receives the operator's env key here.
-        const apiKey = resolveLlmApiKey(effective);
         if (!baseURL) {
           res.writeHead(503, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
-          res.end(JSON.stringify({ error: "LLM baseURL not configured", models: [], current: llm?.model ?? "" }));
+          res.end(JSON.stringify({ error: "LLM baseURL not configured", models: [], current }));
           return;
         }
-        const modelsUrl = /\/v1$/i.test(baseURL) ? `${baseURL}/models` : `${baseURL}/v1/models`;
-        const headers: Record<string, string> = {};
-        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-        const upstream = await fetch(modelsUrl, {
-          headers,
-          signal: AbortSignal.timeout(20_000),
-        });
-        const rawText = await upstream.text();
-        if (!upstream.ok) {
+        // Tenant-owned URL → guarded fetch (connect-time SSRF + per-hop
+        // checks); operator-owned URL → plain fetch (loopback providers stay
+        // reachable on the operator's machine).
+        const result = await fetchUpstreamModels(baseURL, apiKey, profileId ? isRegistrationMode(config) : tenantLlmOverrides);
+        if (!result.ok) {
           res.writeHead(502, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
-          res.end(
-            JSON.stringify({
-              error: rawText.slice(0, 300) || `HTTP ${upstream.status}`,
-              models: [],
-              current: llm?.model ?? "",
-            }),
-          );
+          res.end(JSON.stringify({ error: result.error, models: [], current }));
           return;
         }
-        let parsed: { data?: Array<{ id?: string }> } = {};
-        try {
-          parsed = JSON.parse(rawText) as typeof parsed;
-        } catch {
-          res.writeHead(502, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
-          res.end(JSON.stringify({ error: "Invalid models response", models: [], current: llm?.model ?? "" }));
-          return;
-        }
-        const NON_CHAT =
-          /whisper|tts[-_]|dall-e|dalle|stable-diffusion|flux|midjourney|imagen|embedding|bge-|e5-|assembly|transcri|sora|veo-|txt2img|sdxl|gpt-image|gemini-.*image|z-image/i;
-        const ids = (parsed.data ?? [])
-          .map((m) => (typeof m.id === "string" ? m.id.trim() : ""))
-          .filter((id) => id && !NON_CHAT.test(id));
-        ids.sort((a, b) => a.localeCompare(b));
-        const current = typeof llm?.model === "string" ? llm.model.trim() : "";
-        if (current && !ids.includes(current)) ids.unshift(current);
+        if (current && !result.models.includes(current)) result.models.unshift(current);
         res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
-        res.end(JSON.stringify({ models: ids, current }));
+        res.end(JSON.stringify({ models: result.models, current }));
+      } catch (err) {
+        res.writeHead(502, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: String(err), models: [], current: "" }));
+      }
+      return;
+    }
+    if (req.method === "POST" && p === "/api/llm/models") {
+      // Preview models for a not-yet-saved profile: the dialog supplies the
+      // endpoint and the key it just typed. Hosted mode gates the URL the
+      // same way as a saved tenant endpoint (DNS-aware public-URL check).
+      try {
+        if (isRegistrationMode(config) && userId === "default") {
+          res.writeHead(401, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ error: "Unauthorized", code: "auth_required" }));
+          return;
+        }
+        const body = await parseBody(req, LLM_PROFILE_BODY_LIMIT_BYTES);
+        const data = (body ? JSON.parse(body) : {}) as Record<string, unknown>;
+        const baseURL = typeof data.baseURL === "string" ? data.baseURL.trim().replace(/\/+$/, "") : "";
+        const rawKey = typeof data.apiKey === "string" ? data.apiKey : "";
+        // A *** round-trip carries no key for an unsaved profile — probe keyless.
+        const apiKey = rawKey && rawKey !== MASK ? rawKey.trim() : "";
+        const current = typeof data.model === "string" ? data.model.trim() : "";
+        if (!baseURL) {
+          res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ error: "baseURL is required", models: [], current }));
+          return;
+        }
+        if (isRegistrationMode(config)) {
+          const guard = await assertPublicUrl(toV1EndpointBase(baseURL), false);
+          if (!guard.ok) {
+            res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: `baseURL is not allowed: ${guard.error}`, code: "endpoint_not_allowed", models: [], current }));
+            return;
+          }
+        }
+        // In hosted mode the endpoint is caller-supplied — always guarded.
+        const result = await fetchUpstreamModels(baseURL, apiKey, isRegistrationMode(config));
+        if (!result.ok) {
+          res.writeHead(502, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ error: result.error, models: [], current }));
+          return;
+        }
+        if (current && !result.models.includes(current)) result.models.unshift(current);
+        res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ models: result.models, current }));
       } catch (err) {
         res.writeHead(502, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: String(err), models: [], current: "" }));

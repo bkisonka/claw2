@@ -22,6 +22,7 @@ function ensureEnvLoaded(): void {
 }
 
 import { normalizeContainerServiceUrls } from "./container-net.js";
+import { applyActiveLlmProfile, normalizeActiveProfile, normalizeLlmProfiles } from "./llm-profiles.js";
 
 const ENV_REF_PREFIX = "env:";
 
@@ -39,6 +40,13 @@ function resolveObject(obj: Record<string, unknown>): Record<string, unknown> {
   for (const [k, v] of Object.entries(obj)) {
     if (v !== null && typeof v === "object" && !Array.isArray(v)) {
       out[k] = resolveObject(v as Record<string, unknown>);
+    } else if (Array.isArray(v)) {
+      // Arrays of objects (llm.profiles) carry env-referenced secrets too.
+      out[k] = v.map((item) =>
+        item !== null && typeof item === "object" && !Array.isArray(item)
+          ? resolveObject(item as Record<string, unknown>)
+          : item,
+      );
     } else if (typeof v === "string") {
       out[k] = resolveEnvRef(v);
     } else {
@@ -229,7 +237,9 @@ export function loadConfigRaw(overridePath?: string): Claw2Config {
 export function loadConfig(overridePath?: string): Claw2Config {
   const config = loadConfigRaw(overridePath);
   normalizeContainerServiceUrls(config);
-  return config;
+  // The active provider profile overlays llm.* so every runtime consumer
+  // keeps reading the plain llm section.
+  return applyActiveLlmProfile(config);
 }
 
 function mergeConfig(partial: Partial<Claw2Config>): Claw2Config {
@@ -528,7 +538,16 @@ function mergeConfig(partial: Partial<Claw2Config>): Claw2Config {
     };
   }
 
-  const llmMerged = { ...defaults.llm, ...partial.llm };
+  const llmMerged = { ...defaults.llm, ...partial.llm } as Record<string, unknown>;
+
+  // Provider profiles: normalized in place; an activeProfile that names no
+  // surviving profile is dropped (the plain llm fields stay in charge).
+  const normalizedProfiles = normalizeLlmProfiles(partial.llm?.profiles);
+  if (normalizedProfiles) llmMerged.profiles = normalizedProfiles;
+  else delete llmMerged.profiles;
+  const normalizedActive = normalizeActiveProfile(partial.llm?.activeProfile, normalizedProfiles);
+  if (normalizedActive) llmMerged.activeProfile = normalizedActive;
+  else delete llmMerged.activeProfile;
 
   // Desktop first-run: do not inherit server default http://127.0.0.1:1234 —
   // that looked "configured" (local, no key) and skipped LLM onboarding.
@@ -819,7 +838,7 @@ function mergeConfig(partial: Partial<Claw2Config>): Claw2Config {
       : undefined;
 
   return {
-    llm: llmMerged,
+    llm: llmMerged as Claw2Config["llm"],
     assistant,
     agentsDir: partial.agentsDir
       ? resolve(partial.agentsDir)
