@@ -61,6 +61,8 @@ export const ru: Record<MessageKey, string> = {
   "persona.avatarUpload": "Загрузить картинку…",
   "persona.avatarReset": "Сбросить",
   "persona.avatarBadFile": "Файл не получилось прочитать как картинку. Нужен PNG, JPEG, WebP или GIF.",
+  "persona.cropTitle": "Разместите фото",
+  "persona.cropHint": "Перетащите фото, чтобы выбрать, что останется в кружке.",
 
   "persona.title": "Личность ассистента",
   "persona.hint":

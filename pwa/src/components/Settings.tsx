@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getSettings, saveSettings, type AppSettings } from "../engine/settings";
 import { clearMemory, memoryCount } from "../engine/db";
 import { ProvidersSettings } from "./settings/ProvidersFold";
+import { AvatarCropDialog } from "./AvatarCropDialog";
 import {
   SettingsFold,
   Field,
@@ -20,45 +21,6 @@ import {
 const AVATAR_PRESETS = [
   "🐱", "🤖", "🦉", "🦊", "🐼", "🐰", "🐲", "👽", "🎩", "🧠", "⭐", "🚀", "🌸", "☕", "🎧", "📚",
 ];
-
-/** Avatars are tiny: downscale any upload to a 256×256 cover crop before storing. */
-const AVATAR_SIDE = 256;
-
-async function fileToAvatarDataUrl(file: File): Promise<string | null> {
-  try {
-    const bitmap = await createImageBitmap(file);
-    const side = Math.min(bitmap.width, bitmap.height);
-    const canvas = document.createElement("canvas");
-    canvas.width = AVATAR_SIDE;
-    canvas.height = AVATAR_SIDE;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(
-      bitmap,
-      (bitmap.width - side) / 2,
-      (bitmap.height - side) / 2,
-      side,
-      side,
-      0,
-      0,
-      AVATAR_SIDE,
-      AVATAR_SIDE
-    );
-    bitmap.close();
-    const blob =
-      (await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.85))) ??
-      (await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85)));
-    if (!blob) return null;
-    return await new Promise<string | null>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result ?? "") || null);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Local app settings — everything is stored on-device and used by the
@@ -80,15 +42,13 @@ export function Settings() {
     window.setTimeout(() => setToast(null), 1500);
   }, []);
 
-  const onAvatarUpload = async (file: File | undefined) => {
+  // The crop dialog decides what stays inside the circle; the avatar
+  // updates only after the user confirms the position.
+  const [avatarCropFile, setAvatarCropFile] = useState<File | null>(null);
+
+  const onAvatarUpload = (file: File | undefined) => {
     if (!file) return;
-    const dataUrl = await fileToAvatarDataUrl(file);
-    if (!dataUrl) {
-      setToast("Не удалось прочитать картинку");
-      window.setTimeout(() => setToast(null), 1500);
-      return;
-    }
-    patch({ assistantAvatar: dataUrl });
+    setAvatarCropFile(file);
     if (avatarFileRef.current) avatarFileRef.current.value = "";
   };
 
@@ -142,7 +102,7 @@ export function Settings() {
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/gif"
                 hidden
-                onChange={(e) => void onAvatarUpload(e.target.files?.[0])}
+                onChange={(e) => onAvatarUpload(e.target.files?.[0])}
               />
             </div>
           </div>
@@ -301,6 +261,17 @@ export function Settings() {
       </SettingsFold>
 
       {toast && <p className="settings-status settings-status--ok">{toast}</p>}
+
+      {avatarCropFile ? (
+        <AvatarCropDialog
+          file={avatarCropFile}
+          onCancel={() => setAvatarCropFile(null)}
+          onConfirm={(dataUrl) => {
+            setAvatarCropFile(null);
+            patch({ assistantAvatar: dataUrl });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

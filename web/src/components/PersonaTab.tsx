@@ -11,46 +11,7 @@ import {
 } from "../api/assistantIdentity";
 import { useAssistantIdentity } from "../context/AssistantIdentityContext";
 import { useT } from "../i18n";
-
-/** Avatars are tiny: downscale any upload to a 256×256 cover crop before sending. */
-const AVATAR_SIDE = 256;
-
-async function fileToAvatar(file: File): Promise<AssistantAvatar | null> {
-  try {
-    const bitmap = await createImageBitmap(file);
-    const side = Math.min(bitmap.width, bitmap.height);
-    const canvas = document.createElement("canvas");
-    canvas.width = AVATAR_SIDE;
-    canvas.height = AVATAR_SIDE;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(
-      bitmap,
-      (bitmap.width - side) / 2,
-      (bitmap.height - side) / 2,
-      side,
-      side,
-      0,
-      0,
-      AVATAR_SIDE,
-      AVATAR_SIDE
-    );
-    bitmap.close();
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/webp", 0.85)
-    );
-    const fallback =
-      blob ?? (await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85)));
-    if (!fallback) return null;
-    const mimeType = fallback.type === "image/jpeg" ? "image/jpeg" : "image/webp";
-    const buffer = new Uint8Array(await fallback.arrayBuffer());
-    let binary = "";
-    for (let i = 0; i < buffer.length; i++) binary += String.fromCharCode(buffer[i]!);
-    return { kind: "image", mimeType, dataBase64: btoa(binary) };
-  } catch {
-    return null;
-  }
-}
+import { AvatarCropDialog } from "./AvatarCropDialog";
 
 const AVATAR_PRESETS = [
   "🐱", "🤖", "🦉", "🦊", "🐼", "🐰", "🐲", "👽", "🎩", "🧠", "⭐", "🚀", "🌸", "☕", "🎧", "📚",
@@ -72,6 +33,8 @@ export function PersonaTab() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  /** The chosen file awaiting positioning in the crop dialog. */
+  const [cropFile, setCropFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -127,16 +90,11 @@ export function PersonaTab() {
     }
   };
 
-  const onUploadChange = async (file: File | undefined) => {
+  const onUploadChange = (file: File | undefined) => {
     if (!file) return;
-    const next = await fileToAvatar(file);
-    if (!next) {
-      setError(t("persona.avatarBadFile"));
-      return;
-    }
-    setError(null);
-    setSaved(false);
-    setAvatar(next);
+    // The crop dialog decides what stays inside the circle; the avatar
+    // updates only after the user confirms the position.
+    setCropFile(file);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -323,6 +281,18 @@ export function PersonaTab() {
           </button>
         </div>
       </section>
+      {cropFile ? (
+        <AvatarCropDialog
+          file={cropFile}
+          onCancel={() => setCropFile(null)}
+          onConfirm={(next) => {
+            setCropFile(null);
+            setAvatar(next);
+            setSaved(false);
+            setError(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

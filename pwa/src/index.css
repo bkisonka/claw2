@@ -2944,3 +2944,70 @@ body {
   color: var(--text-dim, #9a9aa0);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---- Avatar crop picker (settings, Persona) ---- */
+
+.avatar-crop-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10010;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.avatar-crop {
+  width: min(360px, 100%);
+  border-radius: 12px;
+  border: 1px solid var(--border, #333);
+  background: var(--bg-elevated, #1a1a1e);
+  color: var(--text, #f2f2f2);
+  padding: 1.1rem 1.15rem 1rem;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+
+.avatar-crop-title {
+  margin: 0 0 0.75rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.avatar-crop-viewport {
+  position: relative;
+  margin: 0 auto;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--bg-input, #111);
+  border: 1px solid var(--border, #444);
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+
+.avatar-crop-viewport:active {
+  cursor: grabbing;
+}
+
+.avatar-crop-img {
+  position: absolute;
+  /* Exactly what the chat disc shows: cover the square, the circle masks it. */
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+}
+
+.avatar-crop-hint {
+  margin: 0.75rem 0 0;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-muted, #6b7280);
+}
+
+.avatar-crop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
