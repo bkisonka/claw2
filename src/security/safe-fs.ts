@@ -69,6 +69,9 @@ export function safeRealPath(resolved: string): SafeRealPath {
         // Nothing exists at this component (or a parent stopped being a
         // directory): append the remaining tail lexically onto the deepest
         // existing prefix, canonicalized. Nothing there can be a symlink yet.
+        // The identities of the EXISTING prefix are still returned, so
+        // verifyComponents() can detect a swap of any real directory below
+        // this path (a new-file write must not skip TOCTOU detection).
         let canonical: string;
         try {
           canonical = realpathSync(lastExisting);
@@ -79,7 +82,7 @@ export function safeRealPath(resolved: string): SafeRealPath {
         for (let j = i; j < parts.length; j++) {
           out = out.endsWith("/") ? out + parts[j] : `${out}/${parts[j]}`;
         }
-        return { ok: true, path: out };
+        return { ok: true, path: out, components };
       }
       return { ok: false, path: candidate, error: err instanceof Error ? err.message : String(err) };
     }

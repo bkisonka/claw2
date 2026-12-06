@@ -594,7 +594,7 @@ export const READ_SECRET_TOOL: OpenAI.Chat.ChatCompletionTool = {
   type: "function",
   function: {
     name: "read_secret",
-    description: "Read a secret value by id (e.g. env var name). Only ids listed in config secrets.allowlist. Use sparingly.",
+    description: "Read a secret value by id (e.g. env var name). Only ids listed in config secrets.allowlist. If the tool replies that confirmation is required, secrets.requireConfirmation is on: ask the user to send /confirm-secret with this id in the chat, then retry. Use sparingly.",
     parameters: {
       type: "object",
       properties: {

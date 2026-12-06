@@ -110,6 +110,26 @@ export function isPathAllowed(pathArg: string, config: Claw2Config): boolean {
 }
 
 /**
+ * Write-specific policy. Skill code (direct agents/*.js children) is NOT
+ * writable through generic write/edit: authoring must go through write_agent /
+ * code_skill (header validation), and an already-approved skill must not be
+ * silently replaced under its old approval — the allowlist fences execution
+ * by filename, so an in-place rewrite would bypass it.
+ */
+export function isPathAllowedForWrite(pathArg: string, config: Claw2Config): boolean {
+  if (!isPathAllowed(pathArg, config)) return false;
+  const trimmed = resolvePathAliases(pathArg, config);
+  if (!trimmed) return false;
+  const workspaceDir = config.workspace ? resolve(config.workspace) : resolve(process.cwd());
+  const resolvedPath = trimmed.startsWith("/") ? resolve(trimmed) : resolve(workspaceDir, trimmed);
+  const agentsDir = resolve(process.cwd(), config.agentsDir ?? "agents");
+  if (!isUnderBase(resolvedPath, agentsDir)) return true;
+  const rel = relative(agentsDir, resolve(resolvedPath)).replace(/\\/g, "/");
+  if (rel.startsWith("..") || rel === "" || rel.includes("/")) return true;
+  return !rel.toLowerCase().endsWith(".js");
+}
+
+/**
  * The path is in uploads or in agents/output - the content cannot be transferred outside (message, etc.).
  */
 export function isPathUploadsOrOutput(pathArg: string, config: Claw2Config): boolean {

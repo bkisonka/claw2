@@ -9,7 +9,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { Claw2Config } from "../config/types.js";
 import { defaultAgentsDirUnderState, usesHomeStateLayout } from "../config/state-dir.js";
-import { safeRealPath } from "../security/safe-fs.js";
+import { safeRealPath, verifyComponents } from "../security/safe-fs.js";
 
 export function resolveAgentsDir(config: Claw2Config): string {
   if (config.agentsDir?.trim()) return resolve(config.agentsDir.trim());
@@ -81,6 +81,10 @@ export function resolveAgentsFileSafe(
   if (!base) return null;
   const real = safeRealPath(base);
   if (!real.ok) return null;
+  // TOCTOU detection: a component swapped (e.g. dir → symlink) between the
+  // walk and now changes its dev/ino. Without this the /files handlers run
+  // check-then-use with no detection at all.
+  if (!verifyComponents(real.components)) return null;
   let realAgents: string;
   try {
     realAgents = realpathSync(agentsDir);

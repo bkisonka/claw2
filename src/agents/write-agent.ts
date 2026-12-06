@@ -47,6 +47,15 @@ export function writeAgent(config: Claw2Config, options: WriteAgentOptions): Wri
     const check = validateSkillSource(safe, options.content);
     if (!check.ok) return { ok: false, message: check.error };
   }
+  // The allowlist fences run_agent by FILENAME. Overwriting an approved skill
+  // would put new code under the old approval — refuse and let the owner
+  // revoke it explicitly first (cabinet / skills.allowlist).
+  if ((config.skills?.allowlist ?? []).includes(safe)) {
+    return {
+      ok: false,
+      message: `Skill «${safe}» is approved in skills.allowlist, so it cannot be overwritten. Ask the owner to remove it from the allowlist first, then save the new version.`,
+    };
+  }
   try {
     writeFileSync(path, options.content, "utf-8");
     return { ok: true, message: `Saved agents/${safe}` };

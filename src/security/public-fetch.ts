@@ -53,13 +53,17 @@ const guardedAgent = new Agent({
   },
 });
 
-/** fetch() whose sockets can only open to public addresses. */
-export function fetchPublic(url: string, init?: UndiciRequestInit): Promise<UndiciResponse> {
+const MAX_REDIRECTS = 5;
+
+function assertPublicIpLiteral(url: string): void {
   // IP literals bypass DNS (and therefore the lookup hook): check them here.
   // For hostnames the guarded lookup below is the connect-time gate.
+  // The hostname comes from URL parsing (canonical): WHATWG turns hex/octal
+  // IPv4 forms like 0x7f000001 into "127.0.0.1", so isIP() cannot be fooled
+  // by exotic literals that would skip DNS and the lookup hook entirely.
   let host = "";
   try {
-    host = new URL(url).hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+    host = new URL(url).hostname.toLowerCase();
   } catch {
     /* let undici produce its own error */
   }
@@ -68,5 +72,41 @@ export function fetchPublic(url: string, init?: UndiciRequestInit): Promise<Undi
       code: "ESSRFBLOCKED",
     });
   }
-  return undiciFetch(url, { ...init, dispatcher: guardedAgent } as UndiciRequestInit);
+}
+
+/**
+ * fetch() whose sockets can only open to public addresses. Redirects are
+ * followed by this loop — never by undici internally — so every hop passes
+ * the same literal-IP check (and hostname hops still go through the guarded
+ * DNS lookup at connect time). Callers that manage redirects themselves pass
+ * redirect: "manual" and get the raw 3xx response back.
+ */
+export async function fetchPublic(url: string, init?: UndiciRequestInit): Promise<UndiciResponse> {
+  const requested = (init?.redirect as string | undefined) ?? "follow";
+  assertPublicIpLiteral(url);
+  if (requested !== "follow") {
+    return undiciFetch(url, { ...init, dispatcher: guardedAgent } as UndiciRequestInit);
+  }
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    assertPublicIpLiteral(current);
+    const res = await undiciFetch(current, { ...init, redirect: "manual", dispatcher: guardedAgent } as UndiciRequestInit);
+    if (res.status < 300 || res.status >= 400) return res;
+    const loc = res.headers.get("location");
+    if (!loc) return res;
+    void res.body?.cancel().catch(() => {});
+    let next: URL;
+    try {
+      next = new URL(loc, current);
+    } catch {
+      return res;
+    }
+    if (next.protocol !== "http:" && next.protocol !== "https:") {
+      throw Object.assign(new Error("blocked: only http and https redirect targets allowed"), {
+        code: "ESSRFBLOCKED",
+      });
+    }
+    current = next.toString();
+  }
+  throw Object.assign(new Error(`too many redirects (max ${MAX_REDIRECTS})`), { code: "ESSRFBLOCKED" });
 }

@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { Claw2Config } from "../config/types.js";
-import { isPathAllowed, resolvePathAliases } from "../security/path-allowed.js";
+import { isPathAllowed, isPathAllowedForWrite, resolvePathAliases } from "../security/path-allowed.js";
 import { noFollowFlag, safeRealPath, verifyComponents } from "../security/safe-fs.js";
 
 const MAX_FILE_SIZE_READ = 512 * 1024; // 512 KB
@@ -46,19 +46,24 @@ function getResolvedPath(config: Claw2Config, pathArg: string): string {
 /**
  * Authorize the lexical path, then the physical one: reject symlink
  * components and re-authorize the canonical path (a link must not redirect
- * an allowed path to a disallowed location).
+ * an allowed path to a disallowed location). `forWrite` applies the stricter
+ * write policy (skill code in agents/ is not writable via write/edit).
  */
 function resolveSafePath(
   config: Claw2Config,
-  pathArg: string
+  pathArg: string,
+  forWrite = false
 ): { path: string; error?: string; components?: { path: string; dev: number; ino: number }[] } {
-  if (!isPathAllowed(pathArg, config)) return { path: "", error: "path not allowed" };
+  const allowed = forWrite ? isPathAllowedForWrite(pathArg, config) : isPathAllowed(pathArg, config);
+  if (!allowed) return { path: "", error: "path not allowed" };
   const lexical = getResolvedPath(config, pathArg);
   const real = safeRealPath(lexical);
   if (!real.ok) return { path: "", error: `unsafe path: ${real.error ?? "unresolvable"}` };
   // Canonical path must satisfy the same policy (defense in depth: mounts and
   // canonicalization may move the path — it must stay within the same roots).
-  if (!isPathAllowed(real.path, config)) return { path: "", error: "path not allowed" };
+  if (forWrite ? !isPathAllowedForWrite(real.path, config) : !isPathAllowed(real.path, config)) {
+    return { path: "", error: "path not allowed" };
+  }
   return { path: real.path, components: real.components };
 }
 
@@ -125,7 +130,7 @@ export function toolRead(
 }
 
 export function toolWrite(config: Claw2Config, pathArg: string, content: string, encoding?: string): { ok: boolean; error?: string } {
-  const safe = resolveSafePath(config, pathArg);
+  const safe = resolveSafePath(config, pathArg, true);
   if (safe.error) return { ok: false, error: safe.error };
   if (Buffer.byteLength(content, "utf-8") > MAX_FILE_SIZE_WRITE) {
     return { ok: false, error: `content too large (max ${MAX_FILE_SIZE_WRITE} bytes)` };
@@ -155,7 +160,7 @@ export function toolEdit(
   searchText: string,
   replaceText: string
 ): { ok: boolean; error?: string } {
-  const safe = resolveSafePath(config, pathArg);
+  const safe = resolveSafePath(config, pathArg, true);
   if (safe.error) return { ok: false, error: safe.error };
   try {
     if (!verifyComponents(safe.components)) return { ok: false, error: "path changed during access (possible symlink swap)" };
