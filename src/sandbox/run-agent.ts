@@ -159,11 +159,18 @@ export interface RunAgentResult {
 
 let cachedPermissionSupport: { bin: string; ok: boolean } | null = null;
 
-/** Prefer bundled/desktop Node (CLAW2_NODE_BIN), else PATH `node`. */
+/**
+ * Prefer bundled/desktop Node (CLAW2_NODE_BIN), else the interpreter running
+ * this gateway. The result must be an ABSOLUTE path: a bare "node" would be
+ * resolved through the CHILD process env's PATH at spawn time, and skill
+ * runs may carry a model-supplied env (run_agent args.env) — a planted
+ * `node` in a skill-writable dir would then replace the interpreter and
+ * escape --permission entirely.
+ */
 export function resolveHostNodeBin(): string {
   const fromEnv = process.env.CLAW2_NODE_BIN?.trim();
   if (fromEnv) return fromEnv;
-  return "node";
+  return process.execPath;
 }
 
 /** Node --permission is available (Node 20+).*/
@@ -623,7 +630,8 @@ export function isDockerAvailable(): { ok: boolean; detail?: string } {
  * Runs a script on the host (node ​​in agentsDir).
  * Used when sandbox.useDocker === false (desktop default) or elevated session.
  * With --permission (+ optional sandbox.hostFs); network allowed; without child_process.
- * Env: only PATH and explicitly passed options.env (not the whole process.env).
+ * Env: PATH + sandbox vars (set here, never overridable) plus options.env
+ * for the rest — loader/interpreter vars from options.env are stripped.
  * An aborted `signal` kills the skill process and resolves with exitCode -1.
  */
 export async function runAgentHost(
@@ -650,12 +658,31 @@ export async function runAgentHost(
   const args = options.args ?? [];
   const agentsReal = realAbs(agentsDir);
   const outputReal = realAbs(outputDir);
-  const env: Record<string, string> = { PATH: process.env.PATH ?? "" };
-  env.OUTPUT_DIR = outputReal;
-  if (process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
+  // Model-supplied env goes in FIRST; the sandbox-controlled values are
+  // re-applied after it and always win. PATH selects the interpreter spawned
+  // below, OUTPUT_DIR/CLAW2_EGRESS_* drive the sandbox and egress guard, and
+  // loader/option vars (LD_*, DYLD_*, NODE_OPTIONS) execute code before Node's
+  // permission model gets a say — none of them may be set by options.env.
+  const env: Record<string, string> = {};
   if (options.env && typeof options.env === "object") {
     for (const [k, v] of Object.entries(options.env)) if (typeof v === "string") env[k] = v;
   }
+  for (const k of Object.keys(env)) {
+    if (
+      k === "PATH" ||
+      k === "NODE_PATH" ||
+      k === "NODE_OPTIONS" ||
+      k === "OUTPUT_DIR" ||
+      k.startsWith("LD_") ||
+      k.startsWith("DYLD_") ||
+      k.startsWith("CLAW2_EGRESS")
+    ) {
+      delete env[k];
+    }
+  }
+  env.PATH = process.env.PATH ?? "";
+  env.OUTPUT_DIR = outputReal;
+  if (process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
 
   const nodeBin = resolveHostNodeBin();
   const perm = buildHostPermissionArgs(config, agentsReal, outputReal, options.uploadsDir);
