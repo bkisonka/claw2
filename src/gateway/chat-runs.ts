@@ -142,6 +142,13 @@ export interface ChatRun {
 }
 
 const runs = new Map<string, ChatRun>();
+
+/** Registry key: a session id is unique only per user — hosted tenants may
+ * legitimately hold the same sessionId string, and one account's rerun must
+ * never supersede (abort) another account's live turn. */
+function runKey(sessionId: string, userId: string): string {
+  return `${userId} ${sessionId}`;
+}
 const finishers = new Map<ChatRun, () => void>();
 let shuttingDown = false;
 
@@ -161,7 +168,8 @@ export function beginChatRun(
   maxConcurrent = DEFAULT_MAX_CONCURRENT_CHAT_RUNS
 ): { run: ChatRun; previous: ChatRun | null } | null {
   if (shuttingDown) return null;
-  const old = runs.get(sessionId);
+  const key = runKey(sessionId, userId);
+  const old = runs.get(key);
   let previous: ChatRun | null = null;
   if (old) {
     // Same-session rerun supersedes the older one and does not add load.
@@ -188,7 +196,7 @@ export function beginChatRun(
   };
   finishers.set(run, settle);
   if (old) old.successor = run;
-  runs.set(sessionId, run);
+  runs.set(key, run);
   return { run, previous };
 }
 
@@ -239,7 +247,8 @@ export function finishChatRun(run: ChatRun, terminal: ChatRunTerminal): void {
     }
   }
   run.listeners.clear();
-  if (runs.get(run.sessionId) === run) runs.delete(run.sessionId);
+  const key = runKey(run.sessionId, run.userId);
+  if (runs.get(key) === run) runs.delete(key);
   finishers.get(run)?.();
   finishers.delete(run);
 }
@@ -251,20 +260,21 @@ export function subscribeChatRun(run: ChatRun, listener: ChatRunListener): () =>
   };
 }
 
-export function getChatRun(sessionId: string): ChatRun | undefined {
-  return runs.get(sessionId);
+export function getChatRun(sessionId: string, userId: string): ChatRun | undefined {
+  return runs.get(runKey(sessionId, userId));
 }
 
-/** Asks the turn to stop. The turn's own executor does the rest (stores what was done, ends the streams). */
-export function abortChatRun(sessionId: string, reason = "Chat cancelled"): ChatRun | undefined {
-  const run = runs.get(sessionId);
+/** Asks the turn to stop. The turn's own executor does the rest (stores what was done, ends the streams).
+ * Scoped to the run's owner: knowing someone else's sessionId is not enough to abort their turn. */
+export function abortChatRun(sessionId: string, userId: string, reason = "Chat cancelled"): ChatRun | undefined {
+  const run = runs.get(runKey(sessionId, userId));
   if (!run || run.terminal) return undefined;
   run.controller.abort(reason);
   return run;
 }
 
-export function hasActiveChatRun(sessionId: string): boolean {
-  return runs.has(sessionId);
+export function hasActiveChatRun(sessionId: string, userId: string): boolean {
+  return runs.has(runKey(sessionId, userId));
 }
 
 export function activeChatSessionIds(): string[] {

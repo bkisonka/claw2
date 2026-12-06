@@ -84,6 +84,9 @@ export interface OrchestratorOptions {
   userVoiceEmotion?: "angry" | "happy" | "neutral" | "sad";
   /** ID of the recognized user (by camera, locally on the client); for memory binding and personalization*/
   recognizedUser?: string;
+  /** Authenticated JWT user in hosted mode: memory recall/writes are scoped
+   * to this id when no vision identity is present (undefined in personal). */
+  memoryOwnerId?: string;
   /** The name of the project in the context of which the dialogue is taking place; is substituted into the system prompt*/
   projectName?: string | null;
   /** Purpose / description of the project*/
@@ -570,6 +573,7 @@ export async function runOrchestrator(options: OrchestratorOptions): Promise<Orc
     userVoiceGender,
     userVoiceEmotion,
     recognizedUser,
+    memoryOwnerId,
     projectName,
     projectDescription,
     projectSiblingDigests,
@@ -812,9 +816,13 @@ export async function runOrchestrator(options: OrchestratorOptions): Promise<Orc
 
   if (config.memory?.enabled) {
     try {
-      const recallOptions = recognizedUser
-        ? { userId: recognizedUser, isSuperuser }
-        : undefined;
+      // Hosted tenants: scope context recall to the JWT identity — an
+      // unscoped recall would surface every account's memory in the prompt.
+      const recallOptions = memoryOwnerId
+        ? { userId: memoryOwnerId, isSuperuser: false }
+        : recognizedUser
+          ? { userId: recognizedUser, isSuperuser }
+          : undefined;
       const recalled = await memoryRecall(client, config, fullUserMessage, undefined, recallOptions);
       throwIfAborted(signal);
       // Anti-laundering: a chunk written during a trifecta-armed turn derives
@@ -926,7 +934,7 @@ export async function runOrchestrator(options: OrchestratorOptions): Promise<Orc
         config,
         summary,
         "internal",
-        recognizedUser ?? undefined,
+        memoryOwnerId ?? recognizedUser ?? undefined,
         undefined,
         // The summary condenses prior history: strictest-label inheritance —
         // tainted prior context makes the summary a tainted derivative.
@@ -1132,6 +1140,7 @@ export async function runOrchestrator(options: OrchestratorOptions): Promise<Orc
     sessionId,
     cacheId,
     recognizedUser,
+    memoryOwnerId,
     isSuperuser,
     elevatedSession,
     agentsDir,

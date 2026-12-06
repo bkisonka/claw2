@@ -170,22 +170,52 @@ function normalizeHostFs(
 
 /**
  * Loads config from YAML. Secrets are substituted from env (values ​​like env:VAR_NAME).
+ *
+ * Fail modes are split deliberately:
+ *  - a config file that EXISTS but cannot be read or parsed is a hard error —
+ *    silently falling back to defaults would turn a typo into an unauthenticated
+ *    gateway (defaults disable gateway.auth);
+ *  - a MISSING config keeps the zero-setup defaults, but the listener then
+ *    defaults to loopback: defaults have auth disabled, so binding all
+ *    interfaces with them is never the right call.
  */
 export function loadConfigRaw(overridePath?: string): Claw2Config {
   ensureEnvLoaded();
   const path = overridePath ?? getConfigPath();
   let raw: Record<string, unknown> = {};
+  let configMissing = false;
   try {
     const content = readFileSync(path, "utf-8");
-    raw = (parseYaml(content) as Record<string, unknown>) ?? {};
+    try {
+      raw = (parseYaml(content) as Record<string, unknown>) ?? {};
+    } catch (err) {
+      console.error(`[config] Invalid YAML in ${path}:`, err instanceof Error ? err.message : String(err));
+      throw new Error(`Config file is not valid YAML: ${path}`);
+    }
   } catch (err) {
-    console.error(`[config] Failed to load ${path}:`, err instanceof Error ? err.message : String(err));
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      configMissing = true;
+      console.error(`[config] Config not found at ${path}, using defaults (auth disabled, loopback bind).`);
+    } else {
+      console.error(`[config] Failed to load ${path}:`, err instanceof Error ? err.message : String(err));
+      throw err instanceof Error ? err : new Error(String(err));
+    }
   }
-  if (Object.keys(raw).length === 0) {
-    console.error("[config] Config empty or invalid, using defaults. Check path and YAML syntax.");
+  if (Object.keys(raw).length === 0 && !configMissing) {
+    console.error(`[config] Config at ${path} is empty, using defaults (auth disabled, loopback bind).`);
+    configMissing = true;
   }
   const resolved = resolveObject(raw) as Partial<Claw2Config>;
-  return mergeConfig(resolved);
+  const config = mergeConfig(resolved);
+  if (configMissing) {
+    // Defaults ship with auth disabled; never expose them beyond loopback.
+    // An explicit bind in env (.env / compose) still wins.
+    if (!process.env.CLAW2_GATEWAY_BIND?.trim() && !config.gateway?.bind?.trim()) {
+      config.gateway = { ...config.gateway, bind: "127.0.0.1" };
+    }
+  }
+  return config;
 }
 
 /**

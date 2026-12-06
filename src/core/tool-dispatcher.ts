@@ -32,6 +32,7 @@ import { toolEdit, toolListDir, toolRead, toolWrite } from "../tools/fs-tools.js
 import { toolWebFetch } from "../tools/web-fetch.js";
 import { toolMessage } from "../tools/message.js";
 import { toolReadSecret } from "../tools/read-secret.js";
+import { isSecretConfirmed } from "../security/secret-confirm.js";
 import {
   buildBrowserSearchUrlFromTemplate,
   parseSearchEnginesArg,
@@ -92,6 +93,9 @@ export interface ToolDispatchContext {
   sessionId?: string;
   cacheId: string;
   recognizedUser?: string;
+  /** Authenticated JWT user in hosted mode: memory is scoped to this id when
+   * no vision identity is present (undefined in the personal one-owner mode). */
+  memoryOwnerId?: string;
   isSuperuser: boolean;
   elevatedSession: boolean;
   agentsDir: string;
@@ -108,6 +112,17 @@ export interface ToolDispatchContext {
   /** Headless load + extract (hidden BrowserWindow); null on timeout / unavailable. */
   requestHeadlessPageText?: (url: string) => Promise<PageText | null>;
   browserPageTextFallback?: string | null;
+}
+
+/**
+ * Memory access scope for the remember/recall/forget/touch tools. Hosted
+ * tenants are scoped to their JWT identity (never to "everything"); the
+ * vision-recognized camera id keeps its superuser semantics. undefined =
+ * the personal one-owner mode (memory is shared by design there).
+ */
+function memoryScope(ctx: ToolDispatchContext): { userId?: string; isSuperuser?: boolean } | undefined {
+  if (ctx.memoryOwnerId) return { userId: ctx.memoryOwnerId, isSuperuser: false };
+  return ctx.recognizedUser ? { userId: ctx.recognizedUser, isSuperuser: ctx.isSuperuser } : undefined;
 }
 
 /** State the handlers read and write during one turn. */
@@ -329,17 +344,18 @@ const remember: ToolHandler = async (ctx, state, args) => {
     typeof args.importance === "number" ? clampImportance(args.importance, 0.5) : undefined;
   const replaces = typeof args.replaces === "string" ? args.replaces.trim() : undefined;
   try {
+    const scope = memoryScope(ctx);
     const result = await memoryWrite(
       ctx.client,
       ctx.config,
       text,
       source,
-      ctx.recognizedUser ?? undefined,
+      scope?.userId,
       importance,
       // Content saved during a trifecta-armed turn derives from
       // untrusted context (strictest-label inheritance).
       state.trifecta.untrustedContent,
-      replaces ? { replaces, isSuperuser: ctx.isSuperuser } : undefined
+      replaces ? { replaces, isSuperuser: scope?.isSuperuser } : undefined
     );
     return result.ok
       ? replaces
@@ -358,7 +374,7 @@ const memoryForget: ToolHandler = async (ctx, _state, args) => {
     const result = await memoryRetire(
       ctx.config,
       id,
-      ctx.recognizedUser ? { userId: ctx.recognizedUser, isSuperuser: ctx.isSuperuser } : undefined
+      memoryScope(ctx)
     );
     return result.ok ? `Retired: ${id}` : `Error: ${result.reason ?? "unknown"}`;
   } catch (err) {
@@ -373,7 +389,7 @@ const memoryTouchTool: ToolHandler = async (ctx, _state, args) => {
     const result = await memoryTouch(
       ctx.config,
       id,
-      ctx.recognizedUser ? { userId: ctx.recognizedUser, isSuperuser: ctx.isSuperuser } : undefined
+      memoryScope(ctx)
     );
     return result.ok ? `Verified: ${id}` : `Error: ${result.reason ?? "unknown"}`;
   } catch (err) {
@@ -450,9 +466,7 @@ const memorySearch: ToolHandler = async (ctx, state, args) => {
   const limit = typeof args.limit === "number" && args.limit > 0 ? Math.min(args.limit, 20) : 5;
   if (!query) return "Error: memory_search requires query";
   try {
-    const recallOpts = ctx.recognizedUser
-      ? { userId: ctx.recognizedUser, isSuperuser: ctx.isSuperuser }
-      : undefined;
+    const recallOpts = memoryScope(ctx);
     const { chunks } = await memoryRecall(ctx.client, ctx.config, query, limit, recallOpts);
     if (chunks.some((c) => c.untrustedOrigin)) {
       state.trifecta.untrustedContent = true;
@@ -925,7 +939,9 @@ const readSecret: ToolHandler = (ctx, state, args) => {
   state.trifecta.dataAccess = true;
   const id = String(args.id ?? "").trim();
   if (!id) return "Error: read_secret requires id";
-  const result = toolReadSecret(ctx.config, id);
+  const result = toolReadSecret(ctx.config, id, {
+    confirmed: isSecretConfirmed(ctx.sessionId ?? "", id),
+  });
   // Register the secret value in the exfil guard: without this the raw
   // secret could leave via message/webhook or a fetch URL unchallenged.
   if (result.ok) pushSensitiveChunk(state, result.value);

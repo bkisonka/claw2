@@ -39,5 +39,14 @@ import { mergeConfigKeepingSecrets } from "./server.js";
   );
   assert.equal((secrets.llm as Record<string, unknown>).apiKey, "real-key");
   assert.equal(((secrets.gateway as Record<string, unknown>).auth as Record<string, unknown>).apiKey, "gw-key");
+
+  // vision.recognizeSecret round-trips like any other secret: GET masks it,
+  // a UI save sends "***" back — the literal mask must never be persisted
+  // (it would break signed claims and make them signable by anyone).
+  const vision = mergeConfigKeepingSecrets(
+    { vision: { enabled: true, recognizeSecret: "real-vision-secret", superuserIds: ["boss"] } },
+    { vision: { enabled: true, recognizeSecret: "***", superuserIds: ["boss"] } }
+  );
+  assert.equal((vision.vision as Record<string, unknown>).recognizeSecret, "real-vision-secret");
 }
 console.log("config-merge.test.ts: ok");

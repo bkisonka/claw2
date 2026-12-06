@@ -42,14 +42,14 @@ describe("chat run registry", () => {
   it("registers a turn and reports it as active until it is finished", () => {
     const { run, previous } = begin();
     expect(previous).toBeNull();
-    expect(hasActiveChatRun("session")).toBe(true);
-    expect(getChatRun("session")).toBe(run);
+    expect(hasActiveChatRun("session", "user")).toBe(true);
+    expect(getChatRun("session", "user")).toBe(run);
     expect(run.userId).toBe("user");
     // From the moment it is registered: a client attaching right after sees it.
     expect(run.userMessage).toBe(QUESTION);
     expect(run.done).toBeInstanceOf(Promise);
     finishChatRun(run, { content: "done" });
-    expect(hasActiveChatRun("session")).toBe(false);
+    expect(hasActiveChatRun("session", "user")).toBe(false);
     expect(run.terminal).toEqual({ content: "done" });
   });
 
@@ -61,8 +61,8 @@ describe("chat run registry", () => {
     expect(second.previous).toBe(first);
     // The new turn owns the session slot; finishing the old one must not free it.
     finishChatRun(first, { error: "Chat cancelled" });
-    expect(hasActiveChatRun("session")).toBe(true);
-    expect(getChatRun("session")).toBe(second.run);
+    expect(hasActiveChatRun("session", "user")).toBe(true);
+    expect(getChatRun("session", "user")).toBe(second.run);
   });
 
   it(`refuses a ${DEFAULT_MAX_CONCURRENT_CHAT_RUNS + 1}th concurrent session`, () => {
@@ -77,7 +77,7 @@ describe("chat run registry", () => {
     expect(beginChatRun("b", "user", QUESTION, 1)).toBeNull();
     started.push(beginChatRun("c", "user", QUESTION, 0)!.run);
     started.push(beginChatRun("d", "user", QUESTION, 0)!.run);
-    expect(getChatRun("d")).toBeDefined();
+    expect(getChatRun("d", "user")).toBeDefined();
   });
 
   it("finishing notifies the subscribers once, resolves done and ignores a second finish", async () => {
@@ -149,11 +149,20 @@ describe("chat run registry", () => {
 
   it("abortChatRun asks the turn to stop and does nothing when none is running", () => {
     const run = begin().run;
-    expect(abortChatRun("missing")).toBeUndefined();
-    expect(abortChatRun("session", "Chat cancelled")).toBe(run);
+    expect(abortChatRun("missing", "user")).toBeUndefined();
+    expect(abortChatRun("session", "user", "Chat cancelled")).toBe(run);
     expect(run.controller.signal.reason).toBe("Chat cancelled");
     finishChatRun(run, {});
-    expect(abortChatRun("session")).toBeUndefined();
+    expect(abortChatRun("session", "user")).toBeUndefined();
+  });
+
+  it("a run is scoped to its owner: the same sessionId from another account sees and stops nothing", () => {
+    const run = begin().run; // session "session", user "user"
+    expect(hasActiveChatRun("session", "someone-else")).toBe(false);
+    expect(getChatRun("session", "someone-else")).toBeUndefined();
+    expect(abortChatRun("session", "someone-else", "Chat cancelled")).toBeUndefined();
+    expect(run.controller.signal.aborted).toBe(false);
+    finishChatRun(run, {});
   });
 
   it("waitForChatRun gives up after the timeout and returns at once for a finished turn", async () => {

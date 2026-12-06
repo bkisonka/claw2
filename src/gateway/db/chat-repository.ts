@@ -198,6 +198,8 @@ export interface ChatRepository {
   getForkParent(chatId: string, userId: string): string | null;
   /** True only when the chat exists AND belongs to the user (hosted-mode file scoping).*/
   chatExists(chatId: string, userId: string): boolean;
+  /** True when the id is taken by any account (chats.id is a global PK).*/
+  chatIdExists(chatId: string): boolean;
   /** Delete the chat and all its messages. Children forks are re-attached to the deleted chat's parent (graft). Returns true if the chat belonged to the user and was deleted.*/
   deleteChat(chatId: string, userId: string): boolean;
   /** Link the chat to a project or unlink it (projectId === null). Returns true if the chat is found and belongs to user.*/
@@ -1187,6 +1189,13 @@ ${r.meta ?? ""}`;
     return !!this.db
       .prepare("SELECT 1 FROM chats WHERE id = ? AND user_id = ?")
       .get(chatId, userId);
+  }
+
+  /** True when the id is taken by ANY account. chats.id is a global PK, so a
+   * colliding id from another user would fail on INSERT — callers use this to
+   * answer 404 instead of first aborting a live turn (beginChatRun). */
+  chatIdExists(chatId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId);
   }
 
   updateChatProject(chatId: string, userId: string, projectId: string | null): boolean {

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Vitaliy Bondar
 
 import type { Claw2Config } from "../config/types.js";
-import { assessLlmConfigured } from "../config/llm-ready.js";
+import { assessLlmConfigured, resolveLlmApiKey } from "../config/llm-ready.js";
 import {
   openaiAudioBase,
   resolveSttApiKey,
@@ -154,7 +154,10 @@ async function checkLlm(config: Claw2Config): Promise<ConnectionCheck> {
     return { id, status: "error", error: connError(id, "not_configured") };
   }
   const baseURL = assessed.baseURL!;
-  const apiKey = config.llm?.apiKey?.trim() || process.env.OPENAI_API_KEY?.trim() || "";
+  // resolveLlmApiKey honors the tenant guard (noOperatorApiKeyFallback +
+  // stripped inherited key): a tenant-pointed endpoint never sees the
+  // operator's key from diagnostics either.
+  const apiKey = resolveLlmApiKey(config);
   const modelsUrl = /\/v1$/i.test(baseURL) ? `${baseURL}/models` : `${baseURL}/v1/models`;
   const headers: Record<string, string> = {};
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -432,10 +435,7 @@ async function checkMemory(config: Claw2Config): Promise<ConnectionCheck> {
     }
     const modelsUrl = /\/v1$/i.test(embBase) ? `${embBase}/models` : `${embBase}/v1/models`;
     const embKey =
-      config.memory.embeddingApiKey?.trim() ||
-      config.llm?.apiKey?.trim() ||
-      process.env.OPENAI_API_KEY?.trim() ||
-      "";
+      config.memory.embeddingApiKey?.trim() || resolveLlmApiKey(config);
     const headers: Record<string, string> = {};
     if (embKey) headers.Authorization = `Bearer ${embKey}`;
     const embProbe = await probeGet(modelsUrl, { headers });
@@ -488,10 +488,7 @@ async function checkMemory(config: Claw2Config): Promise<ConnectionCheck> {
   }
   const modelsUrl = /\/v1$/i.test(embBase) ? `${embBase}/models` : `${embBase}/v1/models`;
   const embKey =
-    config.memory.embeddingApiKey?.trim() ||
-    config.llm?.apiKey?.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    "";
+    config.memory.embeddingApiKey?.trim() || resolveLlmApiKey(config);
   const headers: Record<string, string> = {};
   if (embKey) headers.Authorization = `Bearer ${embKey}`;
   const embProbe = await probeGet(modelsUrl, { headers });

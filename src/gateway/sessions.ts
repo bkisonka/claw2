@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import type { ToolTraceEntry } from "../core/tool-trace.js";
 import type { PromptContext } from "./prompt-history.js";
 import { releaseProvenance, type OriginTag } from "../security/origin.js";
+import { releaseSecretConfirmations } from "../security/secret-confirm.js";
 
 export interface SessionMessage {
   role: "user" | "assistant";
@@ -67,6 +68,8 @@ export function releaseGatewaySession(sessionId: string): void {
   // Context gone → provenance resets (strictest-label inheritance no longer
   // has anything to inherit from).
   releaseProvenance(sessionId);
+  // Confirmed read_secret grants die with the session too.
+  releaseSecretConfirmations(sessionId);
 }
 
 export function generateSessionId(): string {

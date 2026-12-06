@@ -19,6 +19,7 @@ import { resetMemoryStore } from "../memory/index.js";
 import { resolveEffectiveTtsEngine, resolveTtsEngine, resolveVoiceSttUrl, resolveVoiceTtsUrl, resolveSttLocal, resolveTtsLocal, resolveSttModel, resolveSttApiKey, resolveTtsModel, resolveTtsApiKey, resolveTtsVoice, fetchTtsVoiceOptions, openaiAudioBase } from "../config/voice.js";
 import { composeWebchatUserPayload, formatBrowserSelectionForHistory, type BrowserPageContext } from "../security/content-boundary.js";
 import { verifyVisionClaim } from "../security/vision-claim.js";
+import { confirmSecret } from "../security/secret-confirm.js";
 import { markUntrustedOrigin, hasUntrustedOrigin } from "../security/origin.js";
 import { auditLog } from "../audit/log.js";
 import { runOrchestrator } from "../core/orchestrator.js";
@@ -319,17 +320,43 @@ async function assertTenantLlmEndpointPublic(
 function applyTenantSecretGuards(merged: Claw2Config, overrides: Partial<Claw2Config>): void {
   if (!isRegistrationIntended(merged)) return;
   const llm = overrides.llm as Record<string, unknown> | undefined;
-  if (llm && typeof llm.baseURL === "string" && llm.baseURL.trim() && !("apiKey" in llm)) {
+  const tenantLlmUrl = !!llm && typeof llm.baseURL === "string" && !!llm.baseURL.trim();
+  if (tenantLlmUrl && !("apiKey" in (llm as Record<string, unknown>))) {
     (merged.llm as { noOperatorApiKeyFallback?: boolean }).noOperatorApiKeyFallback = true;
+    // deepMerge carried the operator's key into the merged section — the flag
+    // alone does nothing, resolveLlmApiKey would still return it as "the
+    // tenant's key". Strip it: a tenant-pointed endpoint gets the tenant's
+    // key or none, never the operator's.
+    if (merged.llm && typeof merged.llm === "object") {
+      (merged.llm as Record<string, unknown>).apiKey = "";
+    }
   }
   const voice = overrides.voice as Record<string, unknown> | undefined;
-  if (voice) {
+  if (voice && typeof voice === "object") {
     if (typeof voice.sttUrl === "string" && voice.sttUrl.trim() && !("sttApiKey" in voice)) {
       (merged.voice as { sttNoOperatorFallback?: boolean }).sttNoOperatorFallback = true;
+      if (merged.voice && typeof merged.voice === "object") {
+        (merged.voice as Record<string, unknown>).sttApiKey = "";
+      }
     }
     if (typeof voice.ttsUrl === "string" && voice.ttsUrl.trim() && !("ttsApiKey" in voice)) {
       (merged.voice as { ttsNoOperatorFallback?: boolean }).ttsNoOperatorFallback = true;
+      if (merged.voice && typeof merged.voice === "object") {
+        (merged.voice as Record<string, unknown>).ttsApiKey = "";
+      }
     }
+  }
+  // Embedding probes fall back to llm.baseURL: with a tenant-pointed LLM
+  // endpoint the operator's embedding key must not ride along either.
+  if (
+    tenantLlmUrl &&
+    merged.memory &&
+    typeof merged.memory === "object" &&
+    !(overrides.memory as Record<string, unknown> | undefined)?.embeddingApiKey
+  ) {
+    const mem = merged.memory as Record<string, unknown>;
+    const explicitEmbUrl = typeof mem.embeddingBaseURL === "string" && !!mem.embeddingBaseURL.trim();
+    if (!explicitEmbUrl) mem.embeddingApiKey = "";
   }
 }
 
@@ -530,6 +557,16 @@ export function mergeConfigKeepingSecrets(
     const inBridge = out.llmBridge as Record<string, unknown>;
     if (exBridge.token && (inBridge.token === MASK || inBridge.token === undefined)) {
       (out.llmBridge as Record<string, unknown>).token = exBridge.token;
+    }
+  }
+  // vision.recognizeSecret is masked like any other secret; without restore a
+  // settings round-trip would persist the literal "***" — breaking signed
+  // claims and making them signable with a publicly known value.
+  if (existing.vision && typeof existing.vision === "object" && out.vision && typeof out.vision === "object") {
+    const exVision = existing.vision as Record<string, unknown>;
+    const inVision = out.vision as Record<string, unknown>;
+    if (exVision.recognizeSecret && (inVision.recognizeSecret === MASK || inVision.recognizeSecret === undefined)) {
+      inVision.recognizeSecret = exVision.recognizeSecret;
     }
   }
   return out;
@@ -1380,6 +1417,13 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return;
     }
     if (req.method === "POST" && p === "/api/update/request") {
+      // Hosted: triggering a host update (git pull + docker rebuild) is an
+      // operator action, not something a tenant may click.
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
+        return;
+      }
       requestUpdate();
       res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
       res.end(JSON.stringify({ ok: true }));
@@ -1601,6 +1645,41 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
           res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
           res.end(JSON.stringify({ content, sessionId }));
           return;
+        }
+
+        // --- /confirm-secret <id>: explicit user confirmation for
+        // read_secret when secrets.requireConfirmation is on. Like /allow,
+        // it arrives as a chat message the model cannot produce.
+        const confirmMatch = /^\/confirm-secret\s+([A-Za-z0-9_][A-Za-z0-9.-]*)\s*$/.exec(message);
+        if (confirmMatch) {
+          const secretId = confirmMatch[1];
+          const allowlist = config.secrets?.allowlist ?? [];
+          const content = allowlist.includes(secretId)
+            ? `Доступ к секрету «${secretId}» подтверждён для этой сессии.`
+            : `«${secretId}» нет в secrets.allowlist — подтверждать нечего.`;
+          if (allowlist.includes(secretId)) confirmSecret(sessionId, secretId);
+          if (useStream) {
+            openChatStream(sessionId);
+            writeChatEvent({ content });
+            finishChatStream({ content });
+            return;
+          }
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ content, sessionId }));
+          return;
+        }
+
+        // Hosted: session ids are per-user. A colliding id from another
+        // account must fail fast here — before beginChatRun would supersede
+        // (abort) that account's live turn; ensureChat's INSERT would only
+        // hit the global chats.id unique constraint afterwards.
+        if (isRegistrationMode(config) && userId !== "default") {
+          const routeChatRepo = getChatRepository();
+          if (routeChatRepo && !routeChatRepo.chatExists(sessionId, userId) && routeChatRepo.chatIdExists(sessionId)) {
+            res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "Chat not found", code: "chat_not_found" }));
+            return;
+          }
         }
 
         // The question of the turn. Known before anything is awaited, so a
@@ -2024,6 +2103,10 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
               userVoiceGender,
               userVoiceEmotion,
               recognizedUser,
+              // Hosted tenants: memory is scoped to the JWT identity (the
+              // vision-recognized id stays a camera-side concept).
+              memoryOwnerId:
+                isRegistrationMode(config) && userId !== "default" ? userId : undefined,
               projectName,
               projectDescription,
               projectSiblingDigests,
@@ -2482,8 +2565,8 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         }
         // A turn is still running for these chats (it outlives the request that started it).
         for (const chat of chats) {
-          const running = getChatRun(chat.id);
-          if (running && running.userId === userId) chat.running = true;
+          const running = getChatRun(chat.id, userId);
+          if (running) chat.running = true;
         }
         res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ chats }));
@@ -2508,8 +2591,8 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         return;
       }
       // Only the owner may stop a turn; another user's session answers as if nothing were running.
-      const running = getChatRun(sessionId);
-      if (running && running.userId === userId) abortChatRun(sessionId, "Chat cancelled");
+      const running = getChatRun(sessionId, userId);
+      if (running) abortChatRun(sessionId, userId, "Chat cancelled");
       res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -2523,7 +2606,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         return;
       }
       const frame = (payload: Record<string, unknown>) => `data: ${JSON.stringify(payload)}\n\n`;
-      const run = getChatRun(sessionId);
+      const run = getChatRun(sessionId, userId);
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -2850,7 +2933,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       }
       try {
         // Stop the turn and let it store what it did before its chat disappears.
-        const running = abortChatRun(sessionId, "Chat deleted");
+        const running = abortChatRun(sessionId, userId, "Chat deleted");
         if (running) await waitForChatRun(running, config.gateway?.chatRunSettleWaitMs ?? DEFAULT_CHAT_RUN_SETTLE_WAIT_MS);
         const deleted = chatRepo.deleteChat(sessionId, userId);
         if (deleted) releaseSessionRuntime(sessionId);
@@ -3450,6 +3533,13 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     }
 
     if (req.method === "DELETE" && p === "/api/agents") {
+      // Hosted: the agents directory is SHARED — same policy as POST: only
+      // admins may remove skill code other tenants may be running.
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Forbidden: skill authoring requires gateway.auth.admins" }));
+        return;
+      }
       try {
         const ctx = await resolveWritableConfigContext();
         if (!ctx) {
@@ -4153,6 +4243,13 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return;
     }
     if (req.method === "POST" && p === "/api/notify/telegram") {
+      // Hosted: this writes into the OWNER's telegram — an operator channel,
+      // not a tenant-usable one.
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
+        return;
+      }
       try {
         const body = await parseBody(req);
         const data = body ? (JSON.parse(body) as Record<string, unknown>) : {};
@@ -4204,6 +4301,13 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return;
     }
     if (req.method === "GET" && p === "/api/calls") {
+      // Hosted: the call log is the operator's telephony history (numbers,
+      // transcripts) — one global store, so tenants must not list it.
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
+        return;
+      }
       try {
         res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ calls: listCallLogs() }));
@@ -4214,6 +4318,11 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return;
     }
     if (req.method === "GET" && p === "/api/calls/export.md") {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
+        return;
+      }
       try {
         const md = allCallLogsToMarkdown(listCallLogRecords());
         const filename = `call-logs-${new Date().toISOString().slice(0, 10)}.md`;
@@ -4232,6 +4341,11 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     {
       const callMatch = p.match(/^\/api\/calls\/([^/]+)$/);
       if (req.method === "GET" && callMatch) {
+        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+          res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
+          return;
+        }
         const id = decodeURIComponent(callMatch[1]);
         const rec = getCallLog(id);
         if (!rec) {
@@ -4245,6 +4359,11 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       }
       const callMdMatch = p.match(/^\/api\/calls\/([^/]+)\/export\.md$/);
       if (req.method === "GET" && callMdMatch) {
+        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+          res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
+          return;
+        }
         const id = decodeURIComponent(callMdMatch[1]);
         const rec = getCallLog(id);
         if (!rec) {
@@ -4816,6 +4935,14 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
             if (!st.isFile()) {
               res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
               res.end(JSON.stringify({ error: "Not Found" }));
+              return;
+            }
+            // Re-verify identities right before the unlink: skill-writable
+            // dirs race. resolveAgentsFileSafe checked at walk time only.
+            const re = safeRealPath(candidate);
+            if (!re.ok || !verifyComponents(re.components)) {
+              res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+              res.end(JSON.stringify({ error: "Forbidden" }));
               return;
             }
             unlinkSync(candidate);
