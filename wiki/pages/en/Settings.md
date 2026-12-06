@@ -63,6 +63,17 @@ Without a working model, chat does not answer.
 
 After changing key/URL — save and restart if needed; **Check connections** → LLM green.
 
+### Provider profiles
+
+Named presets (name, provider, Base URL, key, model and parameters) stored under `llm.profiles` in the configuration. Activation is instant — a dedicated button, no settings-wide Save needed.
+
+- **Add profile** — fill the dialog fields; **Load models** pulls the list from the provider's `/models` (for a stored profile — by its saved data; for a new one — by the typed endpoint and key).
+- **Activate** — applies at once: the profile's values overlay the direct fields (model, endpoint, key); the per-chat model picker and the connection status follow the active profile.
+- **Edit** — the stored key shows as `***`; an empty field keeps the key, "Clear stored key" removes it on save.
+- **Delete** — deleting the active profile deactivates it: the direct fields below take over again.
+
+While a profile is active, the direct fields are disabled with a note naming the profile that manages them. Without profiles the section behaves as before.
+
 ---
 
 ## Voice

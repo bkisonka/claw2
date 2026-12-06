@@ -259,6 +259,12 @@ with your own, its local `node_modules` (if present) takes precedence.
   port is reachable beyond your own machine — and do not turn it off on a
   shared network: the gateway also answers requests made by other websites
   open in your browser, and the key is what keeps them out.
+- **Settings secrets.** Keys in the configuration (including LLM provider
+  profiles) are never returned by the API in the clear — only as `***`;
+  saving `***` keeps the previous value. In hosted mode the operator's
+  profiles are not inherited by tenants: every user works with their own
+  profiles and keys, and a tenant's profile endpoint passes the same
+  public-address DNS check as `llm.baseURL`.
 - **Audit log.** Chat turns, tool calls, file operations and security
   refusals are appended to the log; format and location are set in the
   config.
