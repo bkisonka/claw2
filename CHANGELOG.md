@@ -3,6 +3,74 @@
 All notable changes to claw2 are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.2] - 2026-12-06
+
+### Security
+
+- **Host skill sandbox: the interpreter is pinned.** Host runs
+  (`sandbox.useDocker: false`) spawn the gateway's own Node binary by
+  absolute path instead of resolving bare `node` through the child
+  process `PATH`, and `run_agent`'s `env` argument can no longer set
+  `PATH`, `NODE_PATH`, `NODE_OPTIONS`, `OUTPUT_DIR`, `LD_*`, `DYLD_*` or
+  `CLAW2_EGRESS*`: a skill that planted its own `node` in a writable
+  directory and pointed `env.PATH` at it used to replace the interpreter
+  and escape `--permission` and the egress guard entirely.
+- **Skill approvals bind to file content.** The `skills.allowlist` fence
+  checked only the filename, while generic `write`/`edit` could rewrite
+  `agents/*.js` in place — an approved skill could be silently replaced
+  under its old approval. Generic write/edit no longer touch
+  `agents/*.js` (authoring goes through `write_agent`/`code_skill` with
+  header validation), and an allowlisted skill cannot be overwritten
+  until it is removed from the allowlist; empty allowlist keeps the
+  documented self-extension default.
+- **`fetchPublic` follows redirects itself.** Undici's internal redirect
+  following skipped the guard after the first hop: an image provider
+  could 302 the download to a private or metadata address. Every hop now
+  passes the same address check (canonical hostname, so hex IPv4 forms
+  like `0x7f000001` are caught too); `redirect: "manual"` callers keep
+  the raw 3xx pass-through.
+- **Filesystem TOCTOU detection covers new files and deletes.**
+  `safeRealPath` returned no component identities when the tail of a
+  path did not exist yet, which disabled symlink-swap detection for
+  every newly created file, and `DELETE /files` unlinked after a
+  check-only walk. Existing-prefix identities are now always returned
+  and verified, including a re-verification right before the unlink.
+- **Configuration fails closed.** A config file that exists but cannot
+  be read or parsed used to be silently replaced by defaults with
+  `gateway.auth` disabled and all interfaces bound; the gateway now
+  refuses to start. A missing or empty config keeps the zero-setup
+  defaults but binds loopback.
+- **`vision.recognizeSecret` survives a settings round-trip.** The
+  masked `***` value was persisted verbatim on any cabinet save: signed
+  identity claims broke, and the publicly known mask became a valid
+  signing key. The merge now restores the real secret like every other
+  credential.
+- **`secrets.requireConfirmation` is enforced.** The setting existed but
+  was never read; `read_secret` now refuses until the user sends the new
+  `/confirm-secret <id>` chat command (per-session, wiped with the
+  session), mirroring how `/allow` works.
+- **Hosted mode (registration) tenant hardening.** The operator's
+  `llm`/voice/embedding keys no longer ride into a tenant-merged config:
+  pointing a tenant `baseURL` at an arbitrary endpoint used to
+  exfiltrate the inherited key through chat, `/api/llm/models` and
+  `GET /api/connections/status` (which also fetched with no SSRF or
+  redirect guard — diagnostics now resolve keys through the tenant
+  guard). `DELETE /api/agents`, `POST /api/update/request`,
+  `POST /api/notify/telegram` and the call-log routes are admin-only.
+  Active chat runs are keyed by `(user, sessionId)` — a foreign
+  `sessionId` can no longer abort another account's running turn (the
+  route answers 404 before superseding), and memory is scoped to the
+  signed-in user instead of being returned unfiltered.
+
+### Fixed
+
+- **Web CI ran one test file under the wrong runner.**
+  `assistantPhase.test.ts` imported Vitest while CI executed the
+  `lib/*.test.ts` glob with `node --test`; the suite is ported to
+  `node:test` + `node:assert` like its siblings.
+- **Chat-run unsubscribe removed a string from the listener set**,
+  leaking subscribers for the lifetime of the process.
+
 ## [0.3.1] - 2026-11-24
 
 ### Added
