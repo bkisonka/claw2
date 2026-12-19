@@ -76,6 +76,12 @@ old.prepare("INSERT INTO chats (id, user_id, title, updated_at, created_at) VALU
   Date.now(),
   Date.now()
 );
+old.prepare("INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?)").run(
+  "chat-old",
+  "user",
+  "survives the primary-key rebuild",
+  Date.now()
+);
 old.close();
 
 // The upgrade under test.
@@ -99,6 +105,34 @@ assert.equal(repo.listChats(USER)[0]?.title, "Old chat");
 assert.equal(repo.renameChatTitle("chat-old", USER, "Renamed by hand"), true);
 assert.equal(repo.isTitleManual("chat-old", USER), true);
 closeDb();
+
+// Hosted-mode key migration (0.4.0): the legacy global id PK rebuilds into
+// the per-user partition with data preserved and ids globally unique.
+{
+  const upgraded = new Database(dbPath);
+  try {
+    const cols = upgraded.prepare("PRAGMA table_info(chats)").all() as Array<{ name: string; pk: number }>;
+    assert.equal(cols.find((c) => c.name === "user_id")!.pk, 1, "user_id is the first key column");
+    assert.equal(cols.find((c) => c.name === "id")!.pk, 2, "id is the second key column");
+    const anotherUser = "user-another";
+    upgraded.prepare("INSERT INTO users (id, created_at) VALUES (?, ?)").run(anotherUser, Date.now());
+    assert.throws(
+      () =>
+        upgraded
+          .prepare("INSERT INTO chats (id, user_id, title, updated_at, created_at) VALUES (?, ?, ?, ?, ?)")
+          .run("chat-old", anotherUser, "Stolen", Date.now(), Date.now()),
+      /UNIQUE/,
+      "chat ids stay globally unique: a foreign user cannot reuse another account's id"
+    );
+    const messages = upgraded.prepare("SELECT COUNT(*) AS c FROM messages WHERE chat_id = ?").get("chat-old") as {
+      c: number;
+    };
+    assert.equal(messages.c, 1, "child rows survive the rebuild with their content");
+    assert.equal(upgraded.prepare("PRAGMA foreign_key_check").all().length, 0, "no broken references after the rebuild");
+  } finally {
+    upgraded.close();
+  }
+}
 
 rmSync(dir, { recursive: true, force: true });
 console.log("schema-convergence.test.ts: ok");

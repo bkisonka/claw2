@@ -23,8 +23,15 @@ CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id);
 
 -- Chats: id = sessionId from API; project_id - optional binding to the project
 -- prompt_summary / prompt_covered_count - compression cache for LLM (UI messages tape is not overwritten)
+-- Hosted-mode key (0.4.0): the row identity is (user_id, id) — the per-user
+-- partition lives in the storage layer itself. UNIQUE(id) keeps chat ids
+-- globally unique on purpose: child tables (messages, transcript_messages,
+-- tool_calls) reference chat_id alone, and per-user id reuse would make those
+-- references ambiguous. Ids are client-generated random values, so global
+-- uniqueness costs nothing, and the hosted pre-check ("a colliding id from
+-- another account must fail fast") keeps its exact semantics.
 CREATE TABLE IF NOT EXISTS chats (
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   project_id TEXT,
   title TEXT NOT NULL DEFAULT '',
@@ -43,6 +50,8 @@ CREATE TABLE IF NOT EXISTS chats (
   forked_from_chat_id TEXT,
   /** 1 = title set manually (rename): automatic titling must not overwrite it. */
   title_manual INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, id),
+  UNIQUE (id),
   FOREIGN KEY (user_id) REFERENCES users(id),
   FOREIGN KEY (project_id) REFERENCES projects(id)
 );

@@ -14,6 +14,73 @@ const SCHEMA_PATH = join(__dirname, "schema.sql");
 let db: Database.Database | null = null;
 let repo: ChatRepository | null = null;
 
+
+/**
+ * Hosted-mode key migration (0.4.0): legacy databases carry the global
+ * `id` PRIMARY KEY on chats; the current schema partitions rows by owner —
+ * PRIMARY KEY (user_id, id) with UNIQUE(id) (ids stay globally unique, see
+ * schema.sql). Detection is PRAGMA-based (user_id must be part of the key),
+ * the rebuild is data-preserving and fails closed: any error stops startup
+ * rather than silently leaving a half-migrated database behind.
+ */
+function rebuildChatsPrimaryKeyIfNeeded(db: Database.Database): void {
+  const cols = db.prepare("PRAGMA table_info(chats)").all() as Array<{ name: string; pk: number }>;
+  if (cols.length === 0) return; // fresh database — schema.sql creates the new shape
+  const idCol = cols.find((c) => c.name === "id");
+  const userCol = cols.find((c) => c.name === "user_id");
+  if (!idCol || !userCol) return; // not our table shape; schema.sql handles the rest
+  if (userCol.pk > 0) return; // already owner-partitioned
+  if (idCol.pk === 0) return; // no primary key at all — nothing to migrate here
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE chats_new (
+          id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          project_id TEXT,
+          title TEXT NOT NULL DEFAULT '',
+          browser_page_key TEXT,
+          model TEXT,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          favorited INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL,
+          prompt_summary TEXT,
+          prompt_covered_count INTEGER NOT NULL DEFAULT 0,
+          forked_from_chat_id TEXT,
+          title_manual INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (user_id, id),
+          UNIQUE (id),
+          FOREIGN KEY (user_id) REFERENCES users(id),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        )
+      `);
+      db.exec(`
+        INSERT INTO chats_new (id, user_id, project_id, title, browser_page_key, model, pinned, favorited, updated_at, created_at, prompt_summary, prompt_covered_count, forked_from_chat_id, title_manual)
+        SELECT id, user_id, project_id, title, browser_page_key, model, pinned, favorited, updated_at, created_at, prompt_summary, prompt_covered_count, forked_from_chat_id, title_manual FROM chats
+      `);
+      db.exec("DROP TABLE chats");
+      db.exec("ALTER TABLE chats_new RENAME TO chats");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_chats_user_updated ON chats(user_id, updated_at DESC)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project_id, updated_at DESC)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_chats_forked_from ON chats(forked_from_chat_id)");
+    })();
+  } catch (err) {
+    console.error(
+      "[gateway] chats primary-key migration failed:",
+      err instanceof Error ? err.message : err
+    );
+    throw err;
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
+  const fkIssues = db.prepare("PRAGMA foreign_key_check").all();
+  if (fkIssues.length > 0) {
+    throw new Error(`chats primary-key migration left broken references: ${fkIssues.length} row(s)`);
+  }
+}
+
 /**
  * Initializes the database along the path: creates a directory if necessary, applies schema.sql.
  * Returns the chat repository. Calling again with the same path returns the same instance.
@@ -109,6 +176,8 @@ export function initDb(dbPath: string): ChatRepository {
   } catch {
     /* already there */
   }
+  rebuildChatsPrimaryKeyIfNeeded(db);
+
   const schema = readFileSync(SCHEMA_PATH, "utf-8");
   db.exec(schema);
   try {
