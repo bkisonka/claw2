@@ -3,6 +3,43 @@
 All notable changes to claw2 are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Hosted mode, step 1: tasks, reminders and the sidebar are scoped to
+  the signed-in user.** The tasks store carries a `user_id` column
+  (pre-existing rows belong to the operator), and every task and
+  reminder operation filters by the owner — a hosted tenant's
+  `tasks_add`, `tasks_list`, `tasks_done`, `tasks_delete` and reminders
+  see and touch only their own rows; a reminder on someone else's task
+  is refused. Reminder delivery through the operator's Telegram covers
+  the operator's reminders only — a tenant's reminder stays queued in
+  their own scope instead of leaking its text to the operator's chat.
+  The contextual sidebar is keyed by (owner, sessionId): colliding
+  session ids between users never share state, and chat deletion
+  releases the owner-scoped record. Single-user behavior is unchanged
+  ("default" owner everywhere).
+
+- **Hosted mode, step 2: chat storage, files and reminders are
+  owner-partitioned.** The chats table key is now `(user_id, id)` — a
+  per-user partition in the storage layer itself; a data-preserving
+  rebuild migrates existing databases (fail-closed: any error stops the
+  startup), and chat ids stay globally unique on purpose so child-table
+  references remain unambiguous. File tokens are issued only for files
+  that belong to the caller's chats (session-prefixed names; a foreign
+  or unknown name answers 404), and in hosted mode a session id must
+  match the client-generated `sess_<uuid>` shape — a fixed-length id
+  cannot prefix-shadow another account's session files. Reminders are
+  delivered to their owner in the cabinet: a toast polls the signed-in
+  user's due reminders (`GET /api/reminders/due`, acknowledged via
+  `POST /api/reminders/ack`, audited as `reminder_ack`) instead of
+  relaying a tenant's task text through the operator's Telegram. A
+  two-account endpoint test (two JWT identities over a fake auth pool)
+  anchors the hosted behavior; a test seam replaces the auth pool
+  without a live PostgreSQL. The user guide gains a Hosted-mode page
+  (en/ru) documenting the trusted-circle scope and per-user isolation.
+
 ## [0.3.4] - 2026-12-19
 
 ### Fixed

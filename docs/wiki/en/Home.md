@@ -19,6 +19,7 @@ A personal agent you control from chat. This wiki is for the app owner, not plat
 - [Activation cache](Activation-Cache.md) — context-vector trajectory into a new chat’s structure
 - [Projects](Projects.md) — related chats as shared context for the model
 - [FAQ](FAQ.md)
+- [Hosted mode](Hosted.md) — multiple users: registration and isolation
 
 
 
