@@ -27,7 +27,7 @@ The [HSS](HSS.md) layer is what sets claw2 apart from a plain API wrapper: long-
 
 ### Embedded browser (desktop)
 
-**W** mode in the sidebar footer: the page fills the main area; chat stays at the bottom and in an overlay. The model does not scan the DOM by itself — only an explicit selection (“Ask assistant”) or your composer text. Address-bar search lands in the browser chat with links (or DuckDuckGo if search is unset). Details: [How-To: browser](How-To/Browser.md).
+**W** mode in the sidebar footer: the page fills the main area; chat stays at the bottom and in an overlay. The model does not scan the DOM by itself — only an explicit selection (“Ask assistant”) or your text in the input field. Address-bar search lands in the browser chat with links (or DuckDuckGo if search is unset). Details: [How-To: browser](How-To/Browser.md).
 
 ## What claw2 is not
 

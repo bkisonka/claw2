@@ -2,8 +2,8 @@
 
 The browser deployment has no embedded engine — and does not need one. The
 **claw2 companion** is a small browser extension (Chromium, Manifest V3) that
-puts claw2 onto the real web: a pill on every page, a chat panel as an
-overlay, the composer pinned to the bottom, and the page's text/selection
+puts claw2 onto the real web: a claw2 button on every page, a chat panel as an
+overlay, the input field pinned to the bottom, and the page's text/selection
 attached to every question.
 
 ## Install (once)
@@ -32,8 +32,8 @@ scripts never see it.
 
 ## Use
 
-- The **claw2 pill** appears on every http(s) page. Click it — the panel
-  opens: history of this tab's chat on top, composer at the bottom.
+- The **claw2 button** appears on every http(s) page. Click it — the panel
+  opens: history of this tab's chat on top, the input field at the bottom.
 - Ask anything: the model receives the page (url, title, up to 16k of text)
   plus your selection as untrusted external context — the same `<<<EXT>>>`
   isolation the desktop browser mode uses.

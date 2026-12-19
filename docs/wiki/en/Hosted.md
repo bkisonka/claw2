@@ -60,7 +60,7 @@ Requirements:
 | Provider profiles | Personal (0.3.3) |
 | Chats and messages | Owner filtering; the row key is `(user_id, id)` (0.4.0) |
 | Tasks and reminders | `user_id` in the store; operations see and touch only their own rows (0.4.0) |
-| Reminder delivery | A toast in the cabinet polling your own reminders; a tenant's task text never reaches the operator's Telegram (0.4.0) |
+| Reminder delivery | A pop-up notice in the cabinet polling your own reminders; a tenant's task text never reaches the operator's Telegram (0.4.0) |
 | Contextual sidebar | Keyed by (owner, sessionId) (0.4.0) |
 | Files (uploads/output) | Files are named with a session prefix; file tokens are issued only for files of your own chats (0.4.0) |
 | Per-chat model | The chat model picker overlays the owner's active profile or base values |
