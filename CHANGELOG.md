@@ -40,6 +40,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   without a live PostgreSQL. The user guide gains a Hosted-mode page
   (en/ru) documenting the trusted-circle scope and per-user isolation.
 
+### Changed
+
+- **Hosted mode, phase A: identity and access hardening.** The
+  authorization layers are separated: a verified JWT identity now
+  authorizes on its own (a hosted deployment with `auth.enabled: true`
+  no longer forces its users to hold the operator's API key, and the
+  operator's key never impersonates a user). Admin gates accept the
+  immutable `id:<user_id>` form of `gateway.auth.admins` (recommended —
+  a login can be taken by whoever registers first; the legacy login
+  form still works), and `GET /api/me` returns the record id. The
+  updater report route (`POST /api/update/report`) requires the new
+  `gateway.updateWatcherKey` in hosted mode and fails closed without
+  it. Registration requires a password of at least 8 characters (was 6)
+  and is capped at 10 attempts per source address per hour.
+
 ## [0.3.4] - 2026-12-19
 
 ### Fixed

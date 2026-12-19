@@ -25,8 +25,10 @@ gateway:
     registrationEnabled: true
     sessionSecret: env:CLAW2_SESSION_SECRET   # at least 32 characters
   databaseUrl: postgres://...                  # PostgreSQL for accounts
+  updateWatcherKey: env:CLAW2_WATCHER_KEY      # host-updater shared secret
   admins:
-    - your-login
+    - id: 2f1c...                             # the immutable user id (recommended)
+    - your-login                              # legacy form: by login (weaker)
 ```
 
 Requirements:
@@ -37,9 +39,18 @@ Requirements:
 - **sessionSecret ≥ 32 characters** — JWTs are signed with it. A
   password change bumps the record's `token_version`: every previously
   issued token stops working.
-- **`admins`** — logins allowed to use operator routes (skills,
-  restart, notifications). An empty list means nobody has operator
-  routes.
+- **`admins`** — who may use operator routes (skills, restart,
+  notifications). The `id:<user_id>` form is recommended: the id is
+  assigned at registration and cannot be taken afterwards, unlike a
+  login (your own id is returned by `GET /api/me`). The legacy
+  bare-login form is kept for older configurations. An empty list means
+  nobody has operator routes.
+- **Passwords and registration** — a minimum of 8 characters; at most 10
+  registrations per address per hour (successful and failed attempts
+  combined).
+- **Host updates** — updater reports (`POST /api/update/report`) are
+  accepted only with `gateway.updateWatcherKey`; without the key the
+  route refuses every caller (a tenant cannot spoof updater progress).
 
 ## What is isolated per user
 
