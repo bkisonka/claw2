@@ -199,6 +199,7 @@ function maskSecrets(obj: unknown): unknown {
       out[k] = { ...auth, apiKey: auth.apiKey ? MASK : undefined, sessionSecret: auth.sessionSecret ? MASK : undefined };
     } else if (
       k === "apiKey" ||
+      k === "updateWatcherKey" ||
       k === "botToken" ||
       k === "sessionSecret" ||
       k === "accessToken" ||
@@ -598,6 +599,11 @@ export function mergeConfigKeepingSecrets(
     if (typeof exDbUrl === "string" && exDbUrl && (inDbUrl === MASK || inDbUrl === undefined)) {
       (out.gateway as Record<string, unknown>).databaseUrl = exDbUrl;
     }
+    const exWatcherKey = (existing.gateway as Record<string, unknown>).updateWatcherKey;
+    const inWatcherKey = (out.gateway as Record<string, unknown>).updateWatcherKey;
+    if (typeof exWatcherKey === "string" && exWatcherKey && (inWatcherKey === MASK || inWatcherKey === undefined)) {
+      (out.gateway as Record<string, unknown>).updateWatcherKey = exWatcherKey;
+    }
   }
   const exCh = existing.channels as Record<string, unknown> | undefined;
   const inCh = out.channels as Record<string, unknown> | undefined;
@@ -898,12 +904,39 @@ let authRepoInstance: AuthRepository | null = null;
  * memory. In-memory only — restarting the gateway clears the state.
  */
 const authRateLimiter = new LoginRateLimiter({ maxFailures: 10 });
-const authRateSweepTimer = setInterval(() => authRateLimiter.sweep(), 5 * 60_000);
+const authRateSweepTimer = setInterval(() => {
+  authRateLimiter.sweep();
+  // The per-IP registration cap is a plain window counter — prune it here.
+  const now = Date.now();
+  for (const [ip, stamps] of registrationIpAttempts) {
+    const alive = stamps.filter((ts) => now - ts < REGISTRATION_IP_WINDOW_MS);
+    if (alive.length === 0) registrationIpAttempts.delete(ip);
+    else registrationIpAttempts.set(ip, alive);
+  }
+}, 5 * 60_000);
 if (typeof authRateSweepTimer.unref === "function") authRateSweepTimer.unref();
 
 function authRateKey(req: IncomingMessage, login: string): string {
   const ip = req.socket.remoteAddress ?? "unknown";
   return `${ip}:${login.toLowerCase()}`;
+}
+
+// Registration volume cap per source address (A1): the login-keyed limiter
+// above allows one attacker to register unlimited accounts by rotating the
+// login; this window caps the address itself. Successes count too — mass
+// registration is the thing being limited, not only failures.
+const REGISTRATION_IP_WINDOW_MS = 60 * 60_000;
+const REGISTRATION_IP_MAX = 10;
+const registrationIpAttempts = new Map<string, number[]>();
+
+function registrationIpAllowed(ip: string, now = Date.now()): boolean {
+  const stamps = (registrationIpAttempts.get(ip) ?? []).filter(
+    (ts) => now - ts < REGISTRATION_IP_WINDOW_MS
+  );
+  if (stamps.length >= REGISTRATION_IP_MAX) return false;
+  stamps.push(now);
+  registrationIpAttempts.set(ip, stamps);
+  return true;
 }
 
 function getAuthRepo(config: Claw2Config): AuthRepository | null {
@@ -940,11 +973,23 @@ function isRegistrationIntended(config: Claw2Config): boolean {
 }
 
 /** Operator logins allowed to approve skills / restart / drive remote access. Empty list = nobody. */
-function isRegistrationAdmin(config: Claw2Config, userLogin: string): boolean {
-  const admins = (config.gateway?.auth?.admins ?? [])
-    .map((a) => a.trim().toLowerCase())
-    .filter(Boolean);
-  return !!userLogin && admins.includes(userLogin.trim().toLowerCase());
+/**
+ * Operator gate for hosted mode. Entries of `gateway.auth.admins`:
+ *  - `id:<user_id>` — the immutable record id (recommended: a login can be
+ *    taken by whoever registers first, an id cannot);
+ *  - a bare login — legacy matching, kept for older configs (weaker).
+ */
+function isRegistrationAdmin(
+  config: Claw2Config,
+  identity: { userId: string; login: string } | null
+): boolean {
+  const admins = (config.gateway?.auth?.admins ?? []).map((a) => a.trim()).filter(Boolean);
+  if (!identity || admins.length === 0) return false;
+  const login = identity.login.trim().toLowerCase();
+  return admins.some((entry) => {
+    if (entry.toLowerCase().startsWith("id:")) return entry.slice(3).trim() === identity.userId;
+    return entry.toLowerCase() === login;
+  });
 }
 
 /**
@@ -1056,8 +1101,17 @@ const userAuthStateCache = new Map<
   { status: string; tokenVersion: number; expiresAt: number }
 >();
 
-function invalidateUserAuthState(userId: string): void {
+export function invalidateUserAuthState(userId: string): void {
   userAuthStateCache.delete(userId);
+}
+
+/** Test seams (0.4.0): reset the module-singletons the auth flows cache. */
+export function __resetAuthRepoForTest(): void {
+  authRepoInstance = null;
+}
+
+export function __resetRegistrationIpLimiterForTest(): void {
+  registrationIpAttempts.clear();
 }
 
 /**
@@ -1065,7 +1119,7 @@ function invalidateUserAuthState(userId: string): void {
  * account and carry the token version at issue time (password change bumps
  * it and invalidates outstanding tokens). Returns null for any mismatch.
  */
-async function verifyAuthIdentity(
+export async function verifyAuthIdentity(
   config: Claw2Config,
   req: IncomingMessage
 ): Promise<{ userId: string; login: string } | null> {
@@ -1279,14 +1333,23 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return;
     }
     const hostedRequested = config.gateway?.auth?.registrationEnabled === true;
+    const registrationGateActive = isRegistrationMode(config) || isRegistrationIntended(config);
     const personalFileSecret = authEffective && !hostedRequested
       ? config.gateway?.auth?.apiKey?.trim() : undefined;
     const keyAuthorized = checkAuth(config, req);
+    // Hosted identity, verified before the key gate (A3): the key layer (the
+    // operator's API key) and the identity layer (registered JWT users) are
+    // separate — a hosted deployment must not force its users to hold the
+    // operator's key, and the operator's key must not impersonate a user.
+    let authIdentity: { userId: string; login: string } | null = null;
+    if (registrationGateActive) {
+      authIdentity = await verifyAuthIdentity(config, req);
+    }
     const filePath = req.method === "GET" ? filesReadPath(p) : null;
     const fileGrant = personalFileSecret && filePath
       ? verifyFilesToken(personalFileSecret, new URLSearchParams(req.url?.split("?", 2)[1]).get("k") ?? "", filePath)
       : null;
-    if (!keyAuthorized && !(req.method === "GET" && isUiShellPath(p)) && fileGrant?.userId !== "default") {
+    if (!keyAuthorized && !authIdentity && !(req.method === "GET" && isUiShellPath(p)) && fileGrant?.userId !== "default") {
       res.writeHead(401, { "Content-Type": TEXT_TYPE, "Access-Control-Allow-Origin": corsOrigin });
       res.end("Unauthorized");
       return;
@@ -1307,6 +1370,19 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         const login = typeof data.login === "string" ? data.login.trim() : "";
         const email = typeof data.email === "string" ? data.email.trim() || null : null;
         const password = typeof data.password === "string" ? data.password : "";
+        // A1: the volume cap for the source address comes first — the
+        // login-keyed limiter cannot see mass registration with rotating
+        // logins from one address.
+        const ip = req.socket.remoteAddress ?? "unknown";
+        if (!registrationIpAllowed(ip)) {
+          res.writeHead(429, {
+            "Content-Type": JSON_TYPE,
+            "Access-Control-Allow-Origin": corsOrigin,
+            "Retry-After": "3600",
+          });
+          res.end(JSON.stringify({ error: "Too many registrations from this address; try again later" }));
+          return;
+        }
         const regKey = authRateKey(req, login || "anonymous");
         const regCheck = authRateLimiter.attempt(regKey);
         if (!regCheck.allowed) {
@@ -1323,9 +1399,9 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
           res.end(JSON.stringify({ error: "login and password required" }));
           return;
         }
-        if (password.length < 6) {
+        if (password.length < 8) {
           res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
-          res.end(JSON.stringify({ error: "password must be at least 6 characters" }));
+          res.end(JSON.stringify({ error: "password must be at least 8 characters" }));
           return;
         }
         await repo.ensureSchema();
@@ -1489,9 +1565,9 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         const data = (body ? JSON.parse(body) : {}) as { currentPassword?: string; newPassword?: string };
         const current = typeof data.currentPassword === "string" ? data.currentPassword : "";
         const newPwd = typeof data.newPassword === "string" ? data.newPassword : "";
-        if (!current || !newPwd || newPwd.length < 6) {
+        if (!current || !newPwd || newPwd.length < 8) {
           res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
-          res.end(JSON.stringify({ error: "currentPassword and newPassword (min 6 chars) required" }));
+          res.end(JSON.stringify({ error: "currentPassword and newPassword (min 8 chars) required" }));
           return;
         }
         const user = await repo.findById(payload.userId);
@@ -1530,17 +1606,16 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     // Fail closed: an operator who set registrationEnabled + databaseUrl but
     // botched the sessionSecret must not silently get an open gateway
     // (isRegistrationMode would return false and the JWT gate vanish).
-    const registrationGateActive = isRegistrationMode(config) || isRegistrationIntended(config);
+    // The identity was already verified before the key gate above (A3).
     if (registrationGateActive) {
-      const authPayload = await verifyAuthIdentity(config, req);
-      if (!isAuthPublicPath(req.method ?? "GET", p) && !authPayload) {
+      if (!isAuthPublicPath(req.method ?? "GET", p) && !authIdentity) {
         res.writeHead(401, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Unauthorized", code: "auth_required" }));
         return;
       }
-      if (authPayload) {
-        userId = authPayload.userId;
-        userLogin = authPayload.login;
+      if (authIdentity) {
+        userId = authIdentity.userId;
+        userLogin = authIdentity.login;
       }
     }
     // Identity comes only from a verified JWT (registration mode). The legacy
@@ -1584,7 +1659,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     if (req.method === "POST" && p === "/api/update/request") {
       // Hosted: triggering a host update (git pull + docker rebuild) is an
       // operator action, not something a tenant may click.
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -1595,8 +1670,21 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return;
     }
     if (req.method === "POST" && p === "/api/update/report") {
-      // The host-side updater (scripts/update.sh) reports progress; it runs on
-      // the operator's machine and authenticates with the gateway key.
+      // The host-side updater (scripts/update.sh) reports progress. In hosted
+      // mode a JWT user must not be able to spoof updater progress: the
+      // report requires the dedicated watcher key (A4) and fails closed when
+      // the operator has not configured one. Personal mode keeps the gateway
+      // key guard from the global auth gate.
+      if (isRegistrationIntended(config)) {
+        const watcherKey = config.gateway?.updateWatcherKey?.trim() ?? "";
+        const provided = String(req.headers["x-watcher-key"] ?? "");
+        const ok = watcherKey.length > 0 && provided.length > 0 && safeTokenEqual(provided, watcherKey);
+        if (!ok) {
+          res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ error: "Forbidden: watcher key required", code: "watcher_key_required" }));
+          return;
+        }
+      }
       try {
         const body = await parseBody(req, 16 * 1024);
         const data = body ? (JSON.parse(body) as Record<string, unknown>) : {};
@@ -3836,7 +3924,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         // Writing executable skill code is an operator decision in hosted mode
         // (same policy as /allow): an ordinary tenant must not be able to mint
         // skills, whatever the allowlist default is.
-        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
           res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
           res.end(JSON.stringify({ error: "Forbidden: skill authoring requires gateway.auth.admins" }));
           return;
@@ -3910,7 +3998,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     if (req.method === "DELETE" && p === "/api/agents") {
       // Hosted: the agents directory is SHARED — same policy as POST: only
       // admins may remove skill code other tenants may be running.
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: skill authoring requires gateway.auth.admins" }));
         return;
@@ -4300,7 +4388,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     }
 
     if (req.method === "POST" && p === "/api/remote-access/ddns/update") {
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4325,7 +4413,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     }
 
     if (req.method === "POST" && p === "/api/remote-access/cert/issue") {
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4350,7 +4438,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     }
 
     if (req.method === "POST" && p === "/api/remote-access/https/open") {
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4375,7 +4463,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     }
 
     if (req.method === "POST" && p === "/api/remote-access/https/close") {
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4597,7 +4685,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     }
 
     if (req.method === "POST" && p === "/api/restart") {
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4629,7 +4717,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     if (req.method === "POST" && p === "/api/notify/telegram") {
       // Hosted: this writes into the OWNER's telegram — an operator channel,
       // not a tenant-usable one.
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4687,7 +4775,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     if (req.method === "GET" && p === "/api/calls") {
       // Hosted: the call log is the operator's telephony history (numbers,
       // transcripts) — one global store, so tenants must not list it.
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4702,7 +4790,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       return;
     }
     if (req.method === "GET" && p === "/api/calls/export.md") {
-      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+      if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
         res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
         return;
@@ -4725,7 +4813,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
     {
       const callMatch = p.match(/^\/api\/calls\/([^/]+)$/);
       if (req.method === "GET" && callMatch) {
-        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
           res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
           res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
           return;
@@ -4743,7 +4831,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       }
       const callMdMatch = p.match(/^\/api\/calls\/([^/]+)\/export\.md$/);
       if (req.method === "GET" && callMdMatch) {
-        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, userLogin)) {
+        if (isRegistrationIntended(config) && !isRegistrationAdmin(config, authIdentity)) {
           res.writeHead(403, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
           res.end(JSON.stringify({ error: "Forbidden: operator action requires gateway.auth.admins" }));
           return;

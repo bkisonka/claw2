@@ -332,6 +332,13 @@ export interface Claw2Config {
     };
     /** PostgreSQL URL for accounting (users, user_config). When auth.registrationEnabled is required.*/
     databaseUrl?: string;
+    /**
+     * Shared secret for the host-side updater (scripts/update.sh) to report
+     * progress to POST /api/update/report. Required in hosted mode: without
+     * it the report route refuses every caller (a JWT user must not be able
+     * to spoof updater progress). Personal mode keeps the gateway-key guard.
+     */
+    updateWatcherKey?: string;
     /** Path to the SQLite file for chats (if specified, chats and history are stored in the database).*/
     chatsDbPath?: string;
     /** Tools transcript_search / transcript_read (chat transcript). Defaults to true for chatsDbPath.*/

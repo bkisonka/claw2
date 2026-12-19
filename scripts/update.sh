@@ -22,11 +22,15 @@ POLL_SEC="${CLAW2_UPDATE_POLL_SEC:-5}"
 
 api() { # api METHOD PATH [JSON]
   local method="$1" path="$2" body="${3:-}"
+  # The watcher key authenticates the updater itself in hosted mode
+  # (gateway.updateWatcherKey); the gateway key stays for personal mode.
+  local watcher=()
+  [[ -n "${WATCHER_KEY:-}" ]] && watcher=(-H "X-Watcher-Key: $WATCHER_KEY")
   if [[ -n "$body" ]]; then
     curl -sS -m 10 -X "$method" "$GATEWAY_URL$path" \
-      -H "Content-Type: application/json" -H "X-API-Key: $KEY" -d "$body" || true
+      -H "Content-Type: application/json" -H "X-API-Key: $KEY" "${watcher[@]}" -d "$body" || true
   else
-    curl -sS -m 10 -X "$method" "$GATEWAY_URL$path" -H "X-API-Key: $KEY" || true
+    curl -sS -m 10 -X "$method" "$GATEWAY_URL$path" -H "X-API-Key: $KEY" "${watcher[@]}" || true
   fi
 }
 
