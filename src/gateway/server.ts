@@ -114,6 +114,7 @@ import { LoginRateLimiter } from "./auth/rate-limit.js";
 import { startTelegramBot, sendNotifyToOwner } from "../channels/telegram.js";
 import { startVkBot } from "../channels/vk.js";
 import { startScheduler } from "../scheduler/runner.js";
+import { reminderFindOwned, reminderMarkSent, remindersGetDue } from "../tasks/store.js";
 import { startLlmBridge } from "../llm-bridge/runner.js";
 import { getSipClient, syncSipClient } from "../sip/client.js";
 import {
@@ -1618,6 +1619,22 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         res.end(JSON.stringify({ error: !secret ? "File tokens unavailable" : "Invalid file path" }));
         return;
       }
+      // Hosted mode (0.4.0): a token must cover a file the caller owns. Disk
+      // files are session-prefixed, so a name belongs to the caller only when
+      // it matches one of their chats; anything else answers 404 (fail-closed
+      // — without the chats DB nothing is served). Single-key mode keeps the
+      // original behavior (one owner anyway).
+      if (isRegistrationIntended(config)) {
+        const chatRepo = getChatRepository();
+        const name = path.split("/")[1] ?? "";
+        const owned =
+          !!chatRepo && chatRepo.listChats(userId).some((c) => name.startsWith(`${c.id}-`));
+        if (!owned) {
+          res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ error: "File not found", code: "file_not_found" }));
+          return;
+        }
+      }
       const exp = Date.now() + FILES_TOKEN_TTL_MS;
       res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin, "Cache-Control": "no-store" });
       res.end(JSON.stringify({ k: signFilesToken(secret, userId, exp, path), exp }));
@@ -1838,6 +1855,19 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         // (abort) that account's live turn; ensureChat's INSERT would only
         // hit the global chats.id unique constraint afterwards.
         if (isRegistrationMode(config) && userId !== "default") {
+          // The id shape is enforced server-side (0.4.0 audit): the web
+          // client generates `sess_<uuid>` — a fixed-length id cannot be a
+          // strict prefix of another one, which is exactly what the
+          // session-prefix file ownership model (files-token issuance,
+          // session-files listing) relies on. Arbitrary client ids would let
+          // a tenant prefix-shadow another account's session files.
+          const HOSTED_SESSION_ID_RE =
+            /^sess_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          if (!HOSTED_SESSION_ID_RE.test(sessionId.trim())) {
+            res.writeHead(400, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "Invalid session id", code: "invalid_session_id" }));
+            return;
+          }
           const routeChatRepo = getChatRepository();
           if (routeChatRepo && !routeChatRepo.chatExists(sessionId, userId) && routeChatRepo.chatIdExists(sessionId)) {
             res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
@@ -2631,7 +2661,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         const url = new URL(req.url ?? "", `http://${req.headers.host ?? "localhost"}`);
         const sessionId = url.searchParams.get("sessionId")?.trim() || "anon";
         const { sidebarGet } = await import("../sidebar/store.js");
-        const state = sidebarGet(sessionId);
+        const state = sidebarGet(sessionId, userId);
         res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify(state));
       } catch (err) {
@@ -2655,7 +2685,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
           return;
         }
         const { sidebarClick } = await import("../sidebar/store.js");
-        const result = sidebarClick(sessionId, itemId);
+        const result = sidebarClick(sessionId, itemId, userId);
         if (!result.ok) {
           res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
           res.end(JSON.stringify({ error: result.error }));
@@ -3100,7 +3130,7 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
         const running = abortChatRun(sessionId, userId, "Chat deleted");
         if (running) await waitForChatRun(running, config.gateway?.chatRunSettleWaitMs ?? DEFAULT_CHAT_RUN_SETTLE_WAIT_MS);
         const deleted = chatRepo.deleteChat(sessionId, userId);
-        if (deleted) releaseSessionRuntime(sessionId);
+        if (deleted) releaseSessionRuntime(sessionId, userId);
         res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ ok: deleted }));
       } catch (err) {
@@ -4750,6 +4780,47 @@ export function createGatewayServer(configRef: { current: Claw2Config }) {
       } catch (err) {
         res.writeHead(502, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
         res.end(JSON.stringify({ error: String(err), voices: [], source: "catalog", current: "" }));
+      }
+      return;
+    }
+    if (p === "/api/reminders/due" || p === "/api/reminders/ack") {
+      // In-chat reminder delivery for the signed-in owner (0.4.0): hosted
+      // tenants poll their own due reminders instead of having the operator's
+      // Telegram relay their task text. The operator's own reminders surface
+      // here too ("default" owner) alongside the Telegram tick.
+      try {
+        if (req.method === "GET" && p === "/api/reminders/due") {
+          const due = remindersGetDue(config, new Date(), userId);
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(
+            JSON.stringify({
+              reminders: due.map((r) => ({ id: r.id, taskId: r.taskId, text: r.taskText, type: r.type, runAt: r.runAt })),
+            })
+          );
+          return;
+        }
+        if (req.method === "POST" && p === "/api/reminders/ack") {
+          const body = await parseBody(req, 16 * 1024);
+          const data = (body ? JSON.parse(body) : {}) as Record<string, unknown>;
+          const id = Number(data.id);
+          const reminder = reminderFindOwned(config, id, userId);
+          if (!reminder) {
+            res.writeHead(404, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+            res.end(JSON.stringify({ error: "reminder not found" }));
+            return;
+          }
+          reminderMarkSent(config, reminder);
+          auditLog(config, { type: "reminder_ack", details: { userId, reminderId: reminder.id, taskId: reminder.taskId } });
+          res.writeHead(200, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        res.writeHead(405, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+      } catch (err) {
+        console.error("[gateway] reminders error:", err);
+        res.writeHead(500, { "Content-Type": JSON_TYPE, "Access-Control-Allow-Origin": corsOrigin });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
       }
       return;
     }

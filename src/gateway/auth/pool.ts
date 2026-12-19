@@ -16,6 +16,15 @@ export function getAuthPool(databaseUrl: string): pg.Pool {
   return pool;
 }
 
+/**
+ * Test seam: replace the process-wide pool without a real PostgreSQL server
+ * (a fake implementing the query surface the auth flows use). Pass null to
+ * reset so production code builds its own pool again.
+ */
+export function __setAuthPoolForTest(fake: pg.Pool | null): void {
+  pool = fake;
+}
+
 export async function initAuthSchema(p: pg.Pool): Promise<void> {
   const schemaPath = join(__dirname, "schema.sql");
   if (!existsSync(schemaPath)) return;
