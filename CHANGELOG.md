@@ -3,7 +3,17 @@
 All notable changes to claw2 are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.4] - 2026-12-19
+
+### Fixed
+
+- **The HSS context memory works on non-Latin text.** The chronicle's
+  context encoder tokenized words with JavaScript's `\W` class, which is
+  ASCII-only: Cyrillic (and any non-Latin) text was treated as one giant
+  delimiter run, so every Russian dialogue produced a zero embedding,
+  similar-context recall never matched and the stored chronicle vectors
+  carried no information. Words are now matched as Unicode letters and
+  numbers (`/[\p{L}\p{N}_]+/u`); Latin tokenization is unchanged.
 
 ### Added
 
