@@ -17,9 +17,9 @@ touches only the directories you allow, and records its actions in an
 audit log. Conversations live in a local SQLite database; no cloud service
 receives them — the only outbound traffic is the traffic you configure.
 
-The distribution format is source code for self-hosting: a Linux machine
-with Docker is all that is required, and a single container serves both
-the web interface and the API.
+The distribution format is source code for self-hosting: any machine
+that runs Docker — Linux, macOS or Windows — is all that is required,
+and a single container serves both the web interface and the API.
 
 <p align="center">
   <img src="docs/screenshots/chat.png" width="49%" alt="claw2 chat window: a conversation with the agent" />
@@ -125,8 +125,8 @@ model provider and whatever the agent fetches on your behalf.
 
 ## Requirements
 
-- Linux x86-64 or arm64 (Debian, Ubuntu, Fedora, Alpine and other common
-  distributions work).
+- Any machine that runs Docker: Linux, macOS or Windows (Docker Desktop),
+  x86-64 or arm64.
 - Docker Engine 24 or newer with the Compose plugin.
 - An API key for any OpenAI-compatible provider — a cloud service or a
   local server such as LM Studio or Ollama.
