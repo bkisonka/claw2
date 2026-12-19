@@ -3,6 +3,21 @@
 All notable changes to claw2 are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- **The outbound fetch guard covers IPv6 address literals.**
+  `assertPublicIpLiteral` (fetchPublic and the redirect loop) read the
+  WHATWG hostname verbatim, which keeps IPv6 hostnames bracketed —
+  `isIP("[::1]")` sees no address, so a private IPv6 literal slipped past
+  the pre-fetch check (it still failed at the guarded connect, but the
+  check itself was blind). Brackets are stripped before the address
+  test; public IPv6 literals now work as destinations too. Caught by the
+  new redirect-loop unit tests (scripted fetch drives the hops: a
+  private hop-2 is blocked, non-http(s) targets are refused, the hop
+  count is bounded).
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

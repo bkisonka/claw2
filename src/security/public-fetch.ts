@@ -55,7 +55,7 @@ const guardedAgent = new Agent({
 
 const MAX_REDIRECTS = 5;
 
-function assertPublicIpLiteral(url: string): void {
+export function assertPublicIpLiteral(url: string): void {
   // IP literals bypass DNS (and therefore the lookup hook): check them here.
   // For hostnames the guarded lookup below is the connect-time gate.
   // The hostname comes from URL parsing (canonical): WHATWG turns hex/octal
@@ -67,8 +67,12 @@ function assertPublicIpLiteral(url: string): void {
   } catch {
     /* let undici produce its own error */
   }
-  if (isIP(host) !== 0 && !isPublicAddress(host)) {
-    throw Object.assign(new Error(`blocked: private or internal address (${host})`), {
+  // WHATWG keeps IPv6 hostnames bracketed ("[::1]") — isIP sees a plain
+  // address only after the brackets come off. Without this, an IPv6 literal
+  // slipped past the literal check entirely (the test suite caught it).
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (isIP(bare) !== 0 && !isPublicAddress(bare)) {
+    throw Object.assign(new Error(`blocked: private or internal address (${bare})`), {
       code: "ESSRFBLOCKED",
     });
   }
@@ -81,16 +85,27 @@ function assertPublicIpLiteral(url: string): void {
  * DNS lookup at connect time). Callers that manage redirects themselves pass
  * redirect: "manual" and get the raw 3xx response back.
  */
-export async function fetchPublic(url: string, init?: UndiciRequestInit): Promise<UndiciResponse> {
+/** Injection point for the redirect-loop unit tests: production uses the
+ * guarded undici fetch; tests substitute a scripted fetch to drive hops. */
+export interface FetchPublicDeps {
+  fetchImpl: (url: string, init?: UndiciRequestInit) => Promise<UndiciResponse>;
+}
+
+export async function fetchPublic(
+  url: string,
+  init?: UndiciRequestInit,
+  deps?: FetchPublicDeps
+): Promise<UndiciResponse> {
+  const fetchImpl = deps?.fetchImpl ?? undiciFetch;
   const requested = (init?.redirect as string | undefined) ?? "follow";
   assertPublicIpLiteral(url);
   if (requested !== "follow") {
-    return undiciFetch(url, { ...init, dispatcher: guardedAgent } as UndiciRequestInit);
+    return fetchImpl(url, { ...init, dispatcher: guardedAgent } as UndiciRequestInit);
   }
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     assertPublicIpLiteral(current);
-    const res = await undiciFetch(current, { ...init, redirect: "manual", dispatcher: guardedAgent } as UndiciRequestInit);
+    const res = await fetchImpl(current, { ...init, redirect: "manual", dispatcher: guardedAgent } as UndiciRequestInit);
     if (res.status < 300 || res.status >= 400) return res;
     const loc = res.headers.get("location");
     if (!loc) return res;
