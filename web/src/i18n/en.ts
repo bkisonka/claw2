@@ -59,6 +59,9 @@ export const en = {
   "persona.avatarUpload": "Upload image…",
   "persona.avatarReset": "Reset",
   "persona.avatarBadFile": "This file could not be read as an image. PNG, JPEG, WebP or GIF, please.",
+  "reminders.dueItem": "Reminder: {text}",
+  "reminders.done": "Done",
+  "reminders.later": "Later",
   "persona.cropTitle": "Position the photo",
   "persona.cropHint": "Drag the photo to choose what stays inside the circle.",
 

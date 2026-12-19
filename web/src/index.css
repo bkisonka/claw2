@@ -4188,3 +4188,23 @@ body {
   opacity: 0.45;
   cursor: default;
 }
+
+/* ---- In-chat reminders toast (hosted delivery) ---- */
+
+.reminders-toast { flex-direction: column; align-items: stretch; }
+
+.reminders-toast-list { display: flex; flex-direction: column; gap: 0.35rem; }
+
+.reminders-toast-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.reminders-toast-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

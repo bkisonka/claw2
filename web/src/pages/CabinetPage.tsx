@@ -12,6 +12,7 @@ import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { UpdateDialog } from "../components/UpdateDialog";
 import { UpdateToast } from "../components/UpdateToast";
+import { RemindersToast } from "../components/RemindersToast";
 import { isSingleUserClient } from "../lib/singleUser";
 import { useT, useI18n } from "../i18n";
 
@@ -83,6 +84,7 @@ export function CabinetPage() {
         </button>
       </header>
       <UpdateToast onOpenDialog={() => setUpdateOpen(true)} />
+      <RemindersToast />
       {updateOpen && <UpdateDialog onClose={() => setUpdateOpen(false)} />}
       <nav className="cabinet-tabs" aria-label={t("cabinet.tabsAria")}>
         <NavLink
