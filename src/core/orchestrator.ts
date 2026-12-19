@@ -738,9 +738,9 @@ export async function runOrchestrator(options: OrchestratorOptions): Promise<Orc
   {
     const sid = sessionId?.trim();
     if (sid && sid !== "anon") {
-      sidebarMigrate("anon", sid);
+      sidebarMigrate("anon", sid, memoryOwnerId);
     }
-    const sb = sidebarGet(sessionId ?? "anon");
+    const sb = sidebarGet(sessionId ?? "anon", memoryOwnerId);
     const block = formatSidebarForPrompt(sb);
     const clickHint =
       sb.lastEvent?.type === "click"

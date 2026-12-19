@@ -17,7 +17,10 @@ async function runReminders(config: Claw2Config): Promise<void> {
   if (running) return;
   running = true;
   try {
-    const due = remindersGetDue(config);
+    // Telegram is the operator's channel: only the operator's ("default")
+    // reminders are delivered here. Hosted users' reminders stay queued in
+    // their own scope until the in-chat delivery path lands (0.4.0).
+    const due = remindersGetDue(config, new Date(), "default");
     if (due.length > 0) {
       console.error(`[scheduler] Reminder tick: ${due.length} due, sending...`);
     }

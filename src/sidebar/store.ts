@@ -3,7 +3,9 @@
 
 /**
  * Contextual sidebar for the model (tools) + UI.
- * In-memory per sessionId; process lifetime.
+ * In-memory per (owner, sessionId); process lifetime. The owner is the
+ * operator ("default") or the hosted JWT user — sessions of different
+ * users never share a sidebar, even with colliding session ids.
  */
 
 export type SidebarItemAction = "prompt" | "navigate" | "url";
@@ -72,6 +74,13 @@ const ACTIONS = new Set<SidebarItemAction>(["prompt", "navigate", "url"]);
 const STATUSES = new Set<SidebarItemStatus>(["open", "active", "done"]);
 
 const bySession = new Map<string, DynamicSidebarState>();
+
+/** Namespaced key: an owner-scoped session ("default" = the operator). */
+function keyOf(sessionId: string, ownerId?: string): string {
+  const owner = ownerId?.trim() || "default";
+  const sid = sessionId.trim() || "anon";
+  return `${owner}\u0000${sid}`;
+}
 
 /** Keep a recent user click visible to the model across tool rewrites in the same turn. */
 const CLICK_PRESERVE_MS = 120_000;
@@ -173,18 +182,20 @@ function emptyState(): DynamicSidebarState {
   return { title: "", items: [], updatedAt: Date.now() };
 }
 
-export function sidebarGet(sessionId: string): DynamicSidebarState {
-  const key = sessionId.trim() || "anon";
-  return bySession.get(key) ?? emptyState();
+export function sidebarGet(sessionId: string, ownerId?: string): DynamicSidebarState {
+  return bySession.get(keyOf(sessionId, ownerId)) ?? emptyState();
 }
 
 /** Tool-facing snapshot: contextual state + chrome rules. */
-export function sidebarGetSnapshot(sessionId: string): {
+export function sidebarGetSnapshot(
+  sessionId: string,
+  ownerId?: string
+): {
   contextual: DynamicSidebarState;
   chrome: typeof SIDEBAR_CHROME;
   summary: string;
 } {
-  const contextual = sidebarGet(sessionId);
+  const contextual = sidebarGet(sessionId, ownerId);
   const summary = formatSidebarForPrompt(contextual);
   return { contextual, chrome: SIDEBAR_CHROME, summary };
 }
@@ -213,9 +224,10 @@ export function formatSidebarForPrompt(sb: DynamicSidebarState): string {
 
 export function sidebarSet(
   sessionId: string,
-  params: { title?: string; items?: unknown[] }
+  params: { title?: string; items?: unknown[] },
+  ownerId?: string
 ): { ok: true; state: DynamicSidebarState } | { ok: false; error: string } {
-  const key = sessionId.trim() || "anon";
+  const key = keyOf(sessionId, ownerId);
   const rawItems = Array.isArray(params.items) ? params.items : [];
   if (rawItems.length > MAX_ITEMS) {
     return { ok: false, error: `max ${MAX_ITEMS} items` };
@@ -243,10 +255,11 @@ export function sidebarSet(
 
 export function sidebarUpsert(
   sessionId: string,
-  params: { title?: string; items?: unknown[] }
+  params: { title?: string; items?: unknown[] },
+  ownerId?: string
 ): { ok: true; state: DynamicSidebarState } | { ok: false; error: string } {
-  const key = sessionId.trim() || "anon";
-  const current = sidebarGet(key);
+  const key = keyOf(sessionId, ownerId);
+  const current = bySession.get(key) ?? emptyState();
   const rawItems = Array.isArray(params.items) ? params.items : [];
   if (rawItems.length === 0) {
     return { ok: false, error: "items required" };
@@ -285,10 +298,11 @@ export function sidebarUpsert(
 
 export function sidebarRemove(
   sessionId: string,
-  params: { ids?: unknown }
+  params: { ids?: unknown },
+  ownerId?: string
 ): { ok: true; state: DynamicSidebarState } | { ok: false; error: string } {
-  const key = sessionId.trim() || "anon";
-  const current = sidebarGet(key);
+  const key = keyOf(sessionId, ownerId);
+  const current = bySession.get(key) ?? emptyState();
   const ids = Array.isArray(params.ids)
     ? params.ids.map((x) => String(x ?? "").trim()).filter(Boolean)
     : [];
@@ -311,10 +325,11 @@ export function sidebarRemove(
 
 export function sidebarMark(
   sessionId: string,
-  params: { id?: unknown; status?: unknown }
+  params: { id?: unknown; status?: unknown },
+  ownerId?: string
 ): { ok: true; state: DynamicSidebarState } | { ok: false; error: string } {
-  const key = sessionId.trim() || "anon";
-  const current = sidebarGet(key);
+  const key = keyOf(sessionId, ownerId);
+  const current = bySession.get(key) ?? emptyState();
   const id = String(params.id ?? "").trim();
   if (!id) return { ok: false, error: "id required" };
   const status = normalizeStatus(params.status, "done");
@@ -341,10 +356,11 @@ export function sidebarMark(
 /** UI click: mark done + record lastEvent for the model. */
 export function sidebarClick(
   sessionId: string,
-  itemId: string
+  itemId: string,
+  ownerId?: string
 ): { ok: true; state: DynamicSidebarState; item: DynamicSidebarItem } | { ok: false; error: string } {
-  const key = sessionId.trim() || "anon";
-  const current = sidebarGet(key);
+  const key = keyOf(sessionId, ownerId);
+  const current = bySession.get(key) ?? emptyState();
   const id = String(itemId ?? "").trim();
   const idx = current.items.findIndex((it) => it.id === id);
   if (idx < 0) return { ok: false, error: `item not found: ${id}` };
@@ -368,8 +384,8 @@ export function sidebarClick(
   return { ok: true, state, item };
 }
 
-export function sidebarClear(sessionId: string): DynamicSidebarState {
-  const key = sessionId.trim() || "anon";
+export function sidebarClear(sessionId: string, ownerId?: string): DynamicSidebarState {
+  const key = keyOf(sessionId, ownerId);
   const empty: DynamicSidebarState = {
     title: "",
     items: [],
@@ -381,22 +397,22 @@ export function sidebarClear(sessionId: string): DynamicSidebarState {
 }
 
 /** Deletes the session key instead of retaining an empty sidebar record. */
-export function releaseSidebarSession(sessionId: string): boolean {
-  const key = sessionId.trim() || "anon";
-  return bySession.delete(key);
+export function releaseSidebarSession(sessionId: string, ownerId?: string): boolean {
+  return bySession.delete(keyOf(sessionId, ownerId));
 }
 
 /**
  * Move contextual sidebar from one session key to another (e.g. legacy "anon" → real chat id).
- * No-op if from===to, from empty, or to already has items.
+ * No-op if from===to, from empty, or to already has items. Owner-scoped.
  */
 export function sidebarMigrate(
   fromSessionId: string,
-  toSessionId: string
+  toSessionId: string,
+  ownerId?: string
 ): DynamicSidebarState | null {
-  const from = (fromSessionId.trim() || "anon");
-  const to = (toSessionId.trim() || "anon");
-  if (from === to) return sidebarGet(to);
+  const from = keyOf(fromSessionId, ownerId);
+  const to = keyOf(toSessionId, ownerId);
+  if (from === to) return sidebarGet(to, ownerId);
   const src = bySession.get(from);
   if (!src || (src.items.length === 0 && !src.title.trim())) return null;
   const dest = bySession.get(to);

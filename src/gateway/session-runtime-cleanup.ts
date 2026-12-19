@@ -20,12 +20,12 @@ export interface SessionRuntimeCleanupResult {
  * Clears process-local state for a deleted chat.
  * Persistent chat data and HSS chronicle storage are intentionally out of scope.
  */
-export function releaseSessionRuntime(sessionId: string): SessionRuntimeCleanupResult {
+export function releaseSessionRuntime(sessionId: string, ownerId?: string): SessionRuntimeCleanupResult {
   const result = {
     hssNodes: releaseHssSession(sessionId),
     pendingHssHints: releasePendingHssHints(sessionId),
     activationVectorSeeds: releaseActivationVectorSeeds(sessionId),
-    sidebarState: releaseSidebarSession(sessionId),
+    sidebarState: releaseSidebarSession(sessionId, ownerId),
   };
   releaseGatewaySession(sessionId);
   return result;

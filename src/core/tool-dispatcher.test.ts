@@ -486,7 +486,7 @@ describe("tool dispatcher", () => {
       vi.mocked(reminderDelete).mockReturnValue({ ok: true } as never);
       const ctx = makeCtx();
       expect(await dispatchToolCall(ctx, makeState(), "tasks_add", { text: " Buy milk " })).toBe("Task #4 added.");
-      expect(tasksAdd).toHaveBeenCalledWith({}, { text: "Buy milk", importance: undefined, urgency: undefined });
+      expect(tasksAdd).toHaveBeenCalledWith({}, { text: "Buy milk", importance: undefined, urgency: undefined }, "default");
       expect(await dispatchToolCall(ctx, makeState(), "tasks_list", { status: "open" })).toBe(
         "#4 ○ Buy milk| importance:medium, urgency:high (c)"
       );
@@ -497,6 +497,10 @@ describe("tool dispatcher", () => {
       );
       expect(await dispatchToolCall(ctx, makeState(), "reminder_list", {})).toBe("#2 task #4: Buy milk | daily → r");
       expect(await dispatchToolCall(ctx, makeState(), "reminder_delete", { id: 2 })).toBe("Reminder #2 deleted.");
+
+      const hostedCtx = makeCtx({ memoryOwnerId: "user-alice" });
+      await dispatchToolCall(hostedCtx, makeState(), "tasks_add", { text: "Alice only" });
+      expect(tasksAdd).toHaveBeenLastCalledWith({}, { text: "Alice only", importance: undefined, urgency: undefined }, "user-alice");
     });
   });
 

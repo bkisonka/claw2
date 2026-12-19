@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   importance TEXT NOT NULL DEFAULT 'medium',
   urgency TEXT NOT NULL DEFAULT 'medium',
   done INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  user_id TEXT NOT NULL DEFAULT 'default'
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_importance ON tasks(importance);
 CREATE INDEX IF NOT EXISTS idx_tasks_urgency ON tasks(urgency);
@@ -73,7 +74,20 @@ export function getTasksDb(config: Claw2Config): Database.Database {
   } catch {
     // the column is already there
   }
+  try {
+    // Hosted-mode scoping (0.4.0): pre-existing rows are the operator's.
+    dbInstance.exec("ALTER TABLE tasks ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'");
+  } catch {
+    // the column is already there
+  }
+  dbInstance.exec("CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id)");
   return dbInstance;
+}
+
+/** The operator ("default") or the hosted JWT user owning the tasks. */
+function ownerIdOf(ownerId?: string): string {
+  const trimmed = ownerId?.trim();
+  return trimmed || "default";
 }
 
 const VALID_LEVELS: TaskLevel[] = ["low", "medium", "high"];
@@ -89,7 +103,8 @@ function normalizeLevel(v: unknown): TaskLevel {
 
 export function tasksAdd(
   config: Claw2Config,
-  params: { text: string; importance?: string; urgency?: string }
+  params: { text: string; importance?: string; urgency?: string },
+  ownerId?: string
 ): { ok: true; id: number } | { ok: false; error: string } {
   const text = String(params.text ?? "").trim();
   if (!text) return { ok: false, error: "text is required" };
@@ -98,9 +113,9 @@ export function tasksAdd(
   try {
     const db = getTasksDb(config);
     const stmt = db.prepare(
-      "INSERT INTO tasks (text, importance, urgency, done) VALUES (?, ?, ?, 0)"
+      "INSERT INTO tasks (text, importance, urgency, done, user_id) VALUES (?, ?, ?, 0, ?)"
     );
-    const info = stmt.run(text, importance, urgency);
+    const info = stmt.run(text, importance, urgency, ownerIdOf(ownerId));
     return { ok: true, id: info.lastInsertRowid as number };
   } catch (err) {
     return { ok: false, error: String(err) };
@@ -111,12 +126,13 @@ export type TasksListStatus = "open" | "done" | "all";
 
 export function tasksList(
   config: Claw2Config,
-  params: { importance?: string; urgency?: string; status?: TasksListStatus } = {}
+  params: { importance?: string; urgency?: string; status?: TasksListStatus } = {},
+  ownerId?: string
 ): Task[] {
   const db = getTasksDb(config);
   let sql =
-    "SELECT id, text, importance, urgency, done, created_at AS createdAt FROM tasks WHERE 1=1";
-  const args: (string | number)[] = [];
+    "SELECT id, text, importance, urgency, done, created_at AS createdAt FROM tasks WHERE user_id = ?";
+  const args: (string | number)[] = [ownerIdOf(ownerId)];
   const status = params.status ?? "open";
   if (status === "open") {
     sql += " AND done = 0";
@@ -138,13 +154,14 @@ export function tasksList(
 
 export function tasksDone(
   config: Claw2Config,
-  params: { id: number }
+  params: { id: number },
+  ownerId?: string
 ): { ok: true } | { ok: false; error: string } {
   const id = Number(params.id);
   if (!Number.isInteger(id) || id < 1) return { ok: false, error: "id must be a positive integer" };
   try {
     const db = getTasksDb(config);
-    const info = db.prepare("UPDATE tasks SET done = 1 WHERE id = ?").run(id);
+    const info = db.prepare("UPDATE tasks SET done = 1 WHERE id = ? AND user_id = ?").run(id, ownerIdOf(ownerId));
     if (info.changes === 0) return { ok: false, error: `Task #${id} not found` };
     return { ok: true };
   } catch (err) {
@@ -154,13 +171,14 @@ export function tasksDone(
 
 export function tasksDelete(
   config: Claw2Config,
-  params: { id: number }
+  params: { id: number },
+  ownerId?: string
 ): { ok: true } | { ok: false; error: string } {
   const id = Number(params.id);
   if (!Number.isInteger(id) || id < 1) return { ok: false, error: "id must be a positive integer" };
   try {
     const db = getTasksDb(config);
-    const info = db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+    const info = db.prepare("DELETE FROM tasks WHERE id = ? AND user_id = ?").run(id, ownerIdOf(ownerId));
     if (info.changes === 0) return { ok: false, error: `Task #${id} not found` };
     return { ok: true };
   } catch (err) {
@@ -213,7 +231,8 @@ function parseRunAt(value: string): string | null {
 /** Add a one-time or recurring reminder; a recurring reminder defaults to now. */
 export function reminderAdd(
   config: Claw2Config,
-  params: { taskId: number; type: string; at?: string; firstRun?: string }
+  params: { taskId: number; type: string; at?: string; firstRun?: string },
+  ownerId?: string
 ): { ok: true; id: number } | { ok: false; error: string } {
   const taskId = Number(params.taskId);
   if (!Number.isInteger(taskId) || taskId < 1) return { ok: false, error: "taskId must be a positive integer" };
@@ -224,7 +243,9 @@ export function reminderAdd(
   if (!runAt) return { ok: false, error: "Invalid reminder time; expected ISO datetime" };
   try {
     const db = getTasksDb(config);
-    const task = db.prepare("SELECT id FROM tasks WHERE id = ?").get(taskId) as { id: number } | undefined;
+    const task = db
+      .prepare("SELECT id FROM tasks WHERE id = ? AND user_id = ?")
+      .get(taskId, ownerIdOf(ownerId)) as { id: number } | undefined;
     if (!task) return { ok: false, error: `Task #${taskId} not found` };
     const stmt = db.prepare("INSERT INTO reminders (task_id, type, run_at) VALUES (?, ?, ?)");
     const info = stmt.run(taskId, type, runAt);
@@ -237,16 +258,18 @@ export function reminderAdd(
 /** List of reminders for a task (or all).*/
 export function reminderList(
   config: Claw2Config,
-  params?: { taskId?: number }
+  params?: { taskId?: number },
+  ownerId?: string
 ): (Reminder & { taskText: string })[] {
   const db = getTasksDb(config);
   let sql = `
     SELECT r.id AS id, r.task_id AS taskId, r.type AS type, r.run_at AS runAt, r.created_at AS createdAt, t.text AS taskText
     FROM reminders r JOIN tasks t ON t.id = r.task_id
+    WHERE t.user_id = ?
   `;
-  const args: number[] = [];
+  const args: (string | number)[] = [ownerIdOf(ownerId)];
   if (params?.taskId != null && Number.isInteger(params.taskId)) {
-    sql += " WHERE r.task_id = ?";
+    sql += " AND r.task_id = ?";
     args.push(params.taskId);
   }
   sql += ` ORDER BY ${REMINDER_ORDER}`;
@@ -255,15 +278,34 @@ export function reminderList(
 }
 
 /** Compare UTC rows to UTC now, keeping the previous due rule for legacy rows. */
-export function remindersGetDue(config: Claw2Config, now = new Date()): (Reminder & { taskText: string })[] {
+export function remindersGetDue(
+  config: Claw2Config,
+  now = new Date(),
+  ownerId?: string
+): (Reminder & { taskText: string })[] {
   return getTasksDb(config)
     .prepare(
       `SELECT r.id AS id, r.task_id AS taskId, r.type AS type, r.run_at AS runAt, r.created_at AS createdAt, t.text AS taskText
        FROM reminders r JOIN tasks t ON t.id = r.task_id
-       WHERE CASE WHEN ${UTC_RUN_AT} THEN r.run_at <= @now ELSE r.run_at <= datetime(@now, 'localtime') END
+       WHERE t.user_id = @ownerId
+         AND CASE WHEN ${UTC_RUN_AT} THEN r.run_at <= @now ELSE r.run_at <= datetime(@now, 'localtime') END
        ORDER BY ${REMINDER_ORDER}`
     )
-    .all({ now: now.toISOString() }) as (Reminder & { taskText: string })[];
+    .all({ now: now.toISOString(), ownerId: ownerIdOf(ownerId) }) as (Reminder & { taskText: string })[];
+}
+
+/** One reminder of the owner (joined through the task); null otherwise. */
+export function reminderFindOwned(config: Claw2Config, id: number, ownerId?: string): (Reminder & { taskText: string }) | null {
+  const numeric = Number(id);
+  if (!Number.isInteger(numeric) || numeric < 1) return null;
+  const rows = getTasksDb(config)
+    .prepare(
+      `SELECT r.id AS id, r.task_id AS taskId, r.type AS type, r.run_at AS runAt, r.created_at AS createdAt, t.text AS taskText
+       FROM reminders r JOIN tasks t ON t.id = r.task_id
+       WHERE r.id = ? AND t.user_id = ?`
+    )
+    .all(numeric, ownerIdOf(ownerId)) as (Reminder & { taskText: string })[];
+  return rows[0] ?? null;
 }
 
 /** Finish only the occurrence that was sent; a stale result can't advance it twice. */
@@ -283,12 +325,18 @@ export function reminderMarkSent(config: Claw2Config, reminder: Pick<Reminder, "
 }
 
 /** Delete reminder by id.*/
-export function reminderDelete(config: Claw2Config, params: { id: number }): { ok: true } | { ok: false; error: string } {
+export function reminderDelete(
+  config: Claw2Config,
+  params: { id: number },
+  ownerId?: string
+): { ok: true } | { ok: false; error: string } {
   const id = Number(params.id);
   if (!Number.isInteger(id) || id < 1) return { ok: false, error: "id must be a positive integer" };
   try {
     const db = getTasksDb(config);
-    const info = db.prepare("DELETE FROM reminders WHERE id = ?").run(id);
+    const info = db
+      .prepare("DELETE FROM reminders WHERE id = ? AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)")
+      .run(id, ownerIdOf(ownerId));
     if (info.changes === 0) return { ok: false, error: `Reminder #${id} not found` };
     return { ok: true };
   } catch (err) {

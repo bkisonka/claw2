@@ -33,6 +33,7 @@ export type AuditEventType =
   | "memory_touch"
   | "config_saved"
   | "config_saved_denied"
+  | "reminder_ack"
   | "llm_profile_created"
   | "llm_profile_updated"
   | "llm_profile_deleted"

@@ -8,7 +8,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Claw2Config } from "../config/types.js";
-import { getTasksDb, reminderAdd, reminderList, reminderMarkSent, remindersGetDue } from "./store.js";
+import {
+  getTasksDb,
+  reminderAdd,
+  reminderDelete,
+  reminderList,
+  reminderMarkSent,
+  remindersGetDue,
+  tasksAdd,
+  tasksDelete,
+  tasksDone,
+  tasksList,
+} from "./store.js";
 
 const oldTz = process.env.TZ;
 process.env.TZ = "America/New_York";
@@ -72,6 +83,40 @@ try {
   assert.ok(due(new Date().toISOString()).some((r) => r.id === automatic), "the default first run is immediately due");
   assert.equal(reminderAdd(config, { taskId: 1, type: "once", at: "2026-02-30T10:00:00Z" }).ok, false);
   assert.equal(reminderAdd(config, { taskId: 1, type: "once", at: "not a date" }).ok, false);
+
+  // --- Hosted-mode owner scoping (0.4.0): tasks belong to their owner. ---
+  const opAdd = tasksAdd(config, { text: "operator task" });
+  assert.ok(opAdd.ok);
+  const aliceAdd = tasksAdd(config, { text: "alice task" }, "user-alice");
+  assert.ok(aliceAdd.ok);
+
+  const ids = (owner: string) => tasksList(config, { status: "all" }, owner).map((t) => t.id);
+  assert.ok(ids("default").includes(opAdd.id), "the operator sees their own task");
+  assert.ok(!ids("default").includes(aliceAdd.id), "the operator does not see alice's task");
+  assert.deepEqual(ids("user-alice"), [aliceAdd.id], "alice sees only her own task");
+  assert.ok(ids("default").includes(1), "a legacy row without user_id lands in the operator scope");
+
+  assert.equal(tasksDone(config, { id: aliceAdd.id }).ok, false, "a cross-owner completion fails");
+  assert.equal(tasksDone(config, { id: aliceAdd.id }, "user-alice").ok, true);
+  assert.equal(tasksDelete(config, { id: aliceAdd.id }, "default").ok, false, "a cross-owner delete fails");
+
+  const aliceReminder = reminderAdd(config, { taskId: aliceAdd.id, type: "once", at: "2026-03-09T10:00:00Z" }, "user-alice");
+  assert.ok(aliceReminder.ok, "a reminder on the owner's own task is allowed");
+  assert.equal(
+    reminderAdd(config, { taskId: aliceAdd.id, type: "once", at: "2026-03-09T10:00:00Z" }).ok,
+    false,
+    "a reminder on someone else's task is refused"
+  );
+  assert.ok(reminderList(config, undefined, "user-alice").every((r) => r.taskId === aliceAdd.id));
+  assert.equal(
+    remindersGetDue(config, new Date("2026-03-09T11:00:00Z"), "default").some((r) => r.id === aliceReminder.id),
+    false,
+    "the operator's due list does not contain alice's reminder"
+  );
+  assert.ok(remindersGetDue(config, new Date("2026-03-09T11:00:00Z"), "user-alice").some((r) => r.id === aliceReminder.id));
+  assert.equal(reminderDelete(config, { id: aliceReminder.id }, "default").ok, false, "a cross-owner reminder delete fails");
+  assert.equal(reminderDelete(config, { id: aliceReminder.id }, "user-alice").ok, true);
+  assert.equal(tasksDelete(config, { id: aliceAdd.id }, "user-alice").ok, true);
 } finally {
   getTasksDb(config).close();
   rmSync(dir, { recursive: true, force: true });

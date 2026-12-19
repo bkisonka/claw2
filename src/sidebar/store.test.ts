@@ -99,3 +99,31 @@ describe("sidebar store API", () => {
     expect(sidebarGet(SID).title).toBe("T");
   });
 });
+
+describe("sidebar owner scoping (hosted mode)", () => {
+  it("two owners with the same session id never share state", () => {
+    sidebarSet(SID, { title: "Op", items: [{ label: "op item", action: "prompt", value: "x" }] }, "default");
+    sidebarSet(
+      SID,
+      { title: "Alice", items: [{ id: "alice-item", label: "alice item", action: "prompt", value: "y" }] },
+      "user-alice"
+    );
+    expect(sidebarGet(SID, "default").title).toBe("Op");
+    expect(sidebarGet(SID, "user-alice").title).toBe("Alice");
+    // Unscoped reads land in the operator namespace.
+    expect(sidebarGet(SID).title).toBe("Op");
+    // A click on someone else's item is refused; on your own — works.
+    const item = sidebarGet(SID, "user-alice").items[0]!;
+    expect(sidebarClick(SID, item.id, "default").ok).toBe(false);
+    expect(sidebarClick(SID, item.id, "user-alice").ok).toBe(true);
+  });
+
+  it("migrate stays within the owner namespace", () => {
+    sidebarSet("anon", { title: "M", items: [{ label: "m", action: "prompt", value: "v" }] }, "user-bob");
+    const migrated = sidebarMigrate("anon", "chat-1", "user-bob");
+    expect(migrated?.title).toBe("M");
+    expect(sidebarGet("anon", "user-bob").items).toHaveLength(0);
+    // The operator's "anon" is untouched by bob's migration.
+    expect(sidebarGet("anon", "default").items).toHaveLength(0);
+  });
+});

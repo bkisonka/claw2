@@ -154,6 +154,11 @@ function sessionIdOrAnon(ctx: ToolDispatchContext): string {
   return ctx.sessionId ?? "anon";
 }
 
+/** The tasks/reminders/sidebar owner: the hosted JWT user or the operator. */
+function ownerIdOrDefault(ctx: ToolDispatchContext): string {
+  return ctx.memoryOwnerId?.trim() || "default";
+}
+
 function markSidebarUpdated(ctx: ToolDispatchContext, state: ToolDispatchState): void {
   state.sidebarUpdated = true;
   try {
@@ -953,12 +958,12 @@ const readSecret: ToolHandler = (ctx, state, args) => {
 // ---------------------------------------------------------------------------
 
 const sidebarGet: ToolHandler = (ctx, _state, _args) =>
-  JSON.stringify(sidebarGetSnapshot(sessionIdOrAnon(ctx)));
+  JSON.stringify(sidebarGetSnapshot(sessionIdOrAnon(ctx), ownerIdOrDefault(ctx)));
 
 const sidebarSetTool: ToolHandler = (ctx, state, args) => {
   const title = typeof args.title === "string" ? args.title : undefined;
   const items = Array.isArray(args.items) ? args.items : [];
-  const result = sidebarSet(sessionIdOrAnon(ctx), { title, items });
+  const result = sidebarSet(sessionIdOrAnon(ctx), { title, items }, ownerIdOrDefault(ctx));
   if (result.ok) markSidebarUpdated(ctx, state);
   return result.ok
     ? `Sidebar set (${result.state.items.length} items).\n${formatSidebarForPrompt(result.state)}`
@@ -968,7 +973,7 @@ const sidebarSetTool: ToolHandler = (ctx, state, args) => {
 const sidebarUpsertTool: ToolHandler = (ctx, state, args) => {
   const title = typeof args.title === "string" ? args.title : undefined;
   const items = Array.isArray(args.items) ? args.items : [];
-  const result = sidebarUpsert(sessionIdOrAnon(ctx), { title, items });
+  const result = sidebarUpsert(sessionIdOrAnon(ctx), { title, items }, ownerIdOrDefault(ctx));
   if (result.ok) markSidebarUpdated(ctx, state);
   return result.ok
     ? `Sidebar upserted.\n${formatSidebarForPrompt(result.state)}`
@@ -976,7 +981,7 @@ const sidebarUpsertTool: ToolHandler = (ctx, state, args) => {
 };
 
 const sidebarRemoveTool: ToolHandler = (ctx, state, args) => {
-  const result = sidebarRemove(sessionIdOrAnon(ctx), { ids: args.ids });
+  const result = sidebarRemove(sessionIdOrAnon(ctx), { ids: args.ids }, ownerIdOrDefault(ctx));
   if (result.ok) markSidebarUpdated(ctx, state);
   return result.ok
     ? `Sidebar removed.\n${formatSidebarForPrompt(result.state)}`
@@ -984,7 +989,7 @@ const sidebarRemoveTool: ToolHandler = (ctx, state, args) => {
 };
 
 const sidebarMarkTool: ToolHandler = (ctx, state, args) => {
-  const result = sidebarMark(sessionIdOrAnon(ctx), { id: args.id, status: args.status });
+  const result = sidebarMark(sessionIdOrAnon(ctx), { id: args.id, status: args.status }, ownerIdOrDefault(ctx));
   if (result.ok) markSidebarUpdated(ctx, state);
   return result.ok
     ? `Sidebar marked.\n${formatSidebarForPrompt(result.state)}`
@@ -992,7 +997,7 @@ const sidebarMarkTool: ToolHandler = (ctx, state, args) => {
 };
 
 const sidebarClearTool: ToolHandler = (ctx, state, _args) => {
-  const cleared = sidebarClear(sessionIdOrAnon(ctx));
+  const cleared = sidebarClear(sessionIdOrAnon(ctx), ownerIdOrDefault(ctx));
   markSidebarUpdated(ctx, state);
   return `Sidebar cleared.\n${formatSidebarForPrompt(cleared)}`;
 };
@@ -1005,7 +1010,7 @@ const tasksAddTool: ToolHandler = (ctx, _state, args) => {
   const text = String(args.text ?? "").trim();
   const importance = typeof args.importance === "string" ? args.importance : undefined;
   const urgency = typeof args.urgency === "string" ? args.urgency : undefined;
-  const result = tasksAdd(ctx.config, { text, importance, urgency });
+  const result = tasksAdd(ctx.config, { text, importance, urgency }, ownerIdOrDefault(ctx));
   return result.ok ? `Task #${result.id} added.` : `Error: ${result.error}`;
 };
 
@@ -1016,7 +1021,7 @@ const tasksListTool: ToolHandler = (ctx, _state, args) => {
     typeof args.status === "string" && ["open", "done", "all"].includes(args.status)
       ? (args.status as TasksListStatus)
       : undefined;
-  const list = tasksList(ctx.config, { importance, urgency, status });
+  const list = tasksList(ctx.config, { importance, urgency, status }, ownerIdOrDefault(ctx));
   return list.length
     ? list
         .map(
@@ -1028,13 +1033,13 @@ const tasksListTool: ToolHandler = (ctx, _state, args) => {
 
 const tasksDoneTool: ToolHandler = (ctx, _state, args) => {
   const id = typeof args.id === "number" ? args.id : Number(args.id);
-  const result = tasksDone(ctx.config, { id });
+  const result = tasksDone(ctx.config, { id }, ownerIdOrDefault(ctx));
   return result.ok ? `Task #${id} marked completed.` : `Error: ${result.error}`;
 };
 
 const tasksDeleteTool: ToolHandler = (ctx, _state, args) => {
   const id = typeof args.id === "number" ? args.id : Number(args.id);
-  const result = tasksDelete(ctx.config, { id });
+  const result = tasksDelete(ctx.config, { id }, ownerIdOrDefault(ctx));
   return result.ok ? `Task #${id} deleted.` : `Error: ${result.error}`;
 };
 
@@ -1043,13 +1048,13 @@ const reminderAddTool: ToolHandler = (ctx, _state, args) => {
   const type = typeof args.type === "string" ? args.type : "daily";
   const at = typeof args.at === "string" ? args.at : undefined;
   const firstRun = typeof args.firstRun === "string" ? args.firstRun : undefined;
-  const result = reminderAdd(ctx.config, { taskId, type, at, firstRun });
+  const result = reminderAdd(ctx.config, { taskId, type, at, firstRun }, ownerIdOrDefault(ctx));
   return result.ok ? `Reminder #${result.id} added (task #${taskId}, ${type}).` : `Error: ${result.error}`;
 };
 
 const reminderListTool: ToolHandler = (ctx, _state, args) => {
   const taskId = typeof args.taskId === "number" ? args.taskId : undefined;
-  const list = reminderList(ctx.config, taskId != null ? { taskId } : undefined);
+  const list = reminderList(ctx.config, taskId != null ? { taskId } : undefined, ownerIdOrDefault(ctx));
   return list.length
     ? list.map((r) => `#${r.id} task #${r.taskId}: ${r.taskText} | ${r.type} → ${r.runAt}`).join("\n")
     : "No reminders.";
@@ -1057,7 +1062,7 @@ const reminderListTool: ToolHandler = (ctx, _state, args) => {
 
 const reminderDeleteTool: ToolHandler = (ctx, _state, args) => {
   const id = typeof args.id === "number" ? args.id : Number(args.id);
-  const result = reminderDelete(ctx.config, { id });
+  const result = reminderDelete(ctx.config, { id }, ownerIdOrDefault(ctx));
   return result.ok ? `Reminder #${id} deleted.` : `Error: ${result.error}`;
 };
 
