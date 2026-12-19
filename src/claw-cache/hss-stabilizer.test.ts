@@ -6,6 +6,7 @@
  * Run: npx tsx src/claw-cache/hss-stabilizer.test.ts
  */
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import {
   splitHssContextChunks,
   resolveHssPromptMode,
@@ -194,6 +195,41 @@ async function main() {
     const state = await runTurn("новый ход после релиза");
     assert.equal(state!.calibrationTurn, true);
     releaseHssSession(SESSION);
+  });
+
+  // Хроника HSS хранит контексты как хеш-векторы слов. Токенизатор в ядре
+  // (hss.cjs, ContextEncoder.encode) резал текст по \W — это ASCII-класс:
+  // кириллица целиком считалась разделителем, вектор был всегда нулевой, и
+  // «похожие контексты» на русских диалогах не находились никогда.
+  const hssCore = createRequire(import.meta.url)("../../hss.cjs");
+  const encoder = new hssCore.ContextEncoder(64);
+
+  await test("hss.cjs ContextEncoder: Cyrillic text produces a non-zero vector", () => {
+    const vec = encoder.encode("напомни про встречу завтра");
+    assert.ok(vec.some((v) => v !== 0), "Cyrillic words must reach the hash vector");
+  });
+
+  await test("hss.cjs ContextEncoder: a Cyrillic text recalls itself above the chronicle threshold", () => {
+    const chronicle = new hssCore.Chronicle();
+    chronicle.entries.push(
+      new hssCore.ChronicleEntry({
+        timestamp: 0,
+        rho: null,
+        entropy: 0,
+        coherence: 1,
+        context: "напомни про встречу завтра",
+        context_embedding: encoder.encode("напомни про встречу завтра"),
+        xi_used: null,
+        tags: [],
+      })
+    );
+    const hits = chronicle.findSimilarContexts(encoder.encode("напомни про встречу завтра"), 3, 0.6);
+    assert.equal(hits.length, 1);
+    assert.ok(hits[0]!.similarity > 0.999);
+  });
+
+  await test("hss.cjs ContextEncoder: Latin behavior is unchanged", () => {
+    assert.ok(encoder.encode("hello world").some((v) => v !== 0));
   });
 
   console.log("hss-stabilizer.test.ts: ok");

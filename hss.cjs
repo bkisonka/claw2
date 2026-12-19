@@ -469,7 +469,11 @@ class ContextEncoder {
 
   encode(text) {
     if (!text) return new Array(this.dim).fill(0);
-    const words = text.toLowerCase().split(/\W+/).filter(w => w.length > 0);
+    // \W is ASCII-only in JavaScript regexes: any non-Latin text (Cyrillic,
+    // Greek, CJK, …) used to be one giant delimiter run, so encode() returned
+    // a zero vector and the chronicle context memory never matched. Match
+    // Unicode letters and numbers instead — the ASCII \w behavior is a subset.
+    const words = text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
     const vec = new Array(this.dim).fill(0);
     for (const word of words) {
       const hash = this._hash(word);
