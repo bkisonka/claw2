@@ -5,6 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-20
+
+### Added
+
+- **Hosted deployment in Docker: the `compose.hosted.yml` overlay.**
+  On top of the base compose file it adds a PostgreSQL service (accounts
+  and personal settings; the schema is created by the gateway on the
+  first registration), builds the web client with the hosted login UI
+  and adds an extra listener `${CLAW2_LAN_BIND}:${CLAW2_LAN_PORT}` with
+  loopback-safe defaults. The `Dockerfile` web-client mode became the
+  `CLAW2_SINGLE_USER` build argument (default "1" keeps the personal
+  delivery unchanged; a hosted build must not be served in personal
+  mode with an API key). The hosted guide gained a "Docker deployment"
+  section with the bring-up order: registration is open to whoever
+  reaches the port, so the operator account is registered first and the
+  `admins` entry is switched to the immutable id form.
+
 ### Fixed
 
 - **The outbound fetch guard covers IPv6 address literals.**
@@ -17,6 +34,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   new redirect-loop unit tests (scripted fetch drives the hops: a
   private hop-2 is blocked, non-http(s) targets are refused, the hop
   count is bounded).
+
+- **The hosted guide configuration example was unusable as written.**
+  With `auth.enabled: true` the key gate answers 401 to unauthenticated
+  `POST /api/register` and `/api/login`, so no new user could ever sign
+  in — the hosted posture is `enabled: false` (identity via JWT), which
+  is what the hosted-phase tests configure. The `admins` entry with the
+  immutable user id is now shown as a quoted string: unquoted, YAML
+  parses `- id: <uuid>` as an object while the admin check expects
+  strings. Both fixes are applied to the English and Russian pages.
 
 ## [0.4.0] - 2026-12-19
 
