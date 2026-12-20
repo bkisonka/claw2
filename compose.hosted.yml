@@ -1,0 +1,72 @@
+# claw2 — hosted overlay ("trusted circle"): user registration, per-user
+# data, PostgreSQL for accounts. Applied on top of the base compose.yml:
+#
+#   docker compose -f compose.yml -f compose.hosted.yml up -d --build
+#
+# Differences from the base delivery:
+#   - the web client is built without the single-user flag (hosted login UI;
+#     the mode is detected from the server, see AuthContext);
+#   - a postgres service joins the compose network (no host port published);
+#     the gateway reaches it by the service name (gateway.databaseUrl);
+#   - an extra LAN listener: ${CLAW2_LAN_BIND}:${CLAW2_LAN_PORT} -> 3000
+#     (defaults are loopback-safe; set the variables in .env to serve the
+#     office network). gateway.auth must be on before opening the port.
+# Secrets stay in .env; nothing sensitive lives in this file.
+# Оверлей hosted-режима («доверенный круг»): регистрация пользователей,
+# персональные данные, PostgreSQL для учётных записей. Применяется поверх
+# базового compose.yml (см. команду выше). Отличия: web-клиент собирается
+# без флага single-user (hosted-логин), в сеть compose добавляется postgres
+# (порт на хост не публикуется, шлюз обращается по имени сервиса), плюс
+# слушатель ${CLAW2_LAN_BIND}:${CLAW2_LAN_PORT} — по умолчанию петлевой,
+# значения задаются в .env. Секреты — только в .env.
+
+services:
+  claw2:
+    image: claw2:hosted
+    build:
+      args:
+        CLAW2_SINGLE_USER: "0"
+    ports:
+      - "${CLAW2_LAN_BIND:-127.0.0.1}:${CLAW2_LAN_PORT:-8090}:3000"
+    depends_on:
+      docker-guard:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+  # One image for both services: compose builds claw2:hosted once. The guard
+  # reads it from the same build as the gateway, so a fresh machine does not
+  # need the base tag.
+  # Один образ на оба сервиса: compose собирает claw2:hosted однократно, и на
+  # свежей машине базовый тег не требуется.
+  docker-guard:
+    image: claw2:hosted
+    build:
+      args:
+        CLAW2_SINGLE_USER: "0"
+
+  # Accounts, personal settings, chat state. The schema is created by the
+  # gateway on the first registration (AuthRepository.ensureSchema) — no
+  # manual bootstrap. Reachable only inside the compose network.
+  # Учётные записи, персональные настройки, состояние диалогов. Схему шлюз
+  # создаёт при первой регистрации (AuthRepository.ensureSchema) — ручной
+  # bootstrap не нужен. Доступен только внутри сети compose.
+  postgres:
+    image: postgres:17-alpine
+    container_name: claw2-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-claw2}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required (see .env)}
+      POSTGRES_DB: ${POSTGRES_DB:-claw2}
+    volumes:
+      - claw2-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-claw2} -d ${POSTGRES_DB:-claw2}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  claw2-pgdata:

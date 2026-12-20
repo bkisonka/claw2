@@ -24,10 +24,15 @@ RUN npm run build
 COPY web/package.json web/package-lock.json ./web/
 RUN cd web && npm ci
 COPY web ./web
-# Personal delivery: the web client runs in single-user mode — no hosted
-# login UI; the gateway key is entered once at the first visit and stored
-# in the browser (GatewayKeyGate).
-ENV VITE_CLAW2_SINGLE_USER=1
+# Web client mode. Default "1": personal delivery — single-user client, no
+# hosted login UI; the gateway key is entered once at the first visit and
+# stored in the browser (GatewayKeyGate). The hosted delivery (compose.hosted.yml)
+# builds with CLAW2_SINGLE_USER=0: the client then detects the mode from the
+# server (AuthContext /api/me) and shows the login/registration UI. A hosted
+# build must not be served in personal mode with an API key: GatewayKeyGate
+# engages only in single-user builds.
+ARG CLAW2_SINGLE_USER=1
+ENV VITE_CLAW2_SINGLE_USER=${CLAW2_SINGLE_USER}
 RUN npm run build:web
 
 COPY pwa/package.json pwa/package-lock.json pwa/tsconfig.json pwa/tsconfig.node.json pwa/vite.config.ts pwa/index.html ./pwa/
