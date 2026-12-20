@@ -21,15 +21,24 @@ In the server configuration file (`.claw2/claw2.yaml`):
 ```yaml
 gateway:
   auth:
-    enabled: true
+    enabled: false          # the API-key layer is OFF: identity is JWT
     registrationEnabled: true
     sessionSecret: env:CLAW2_SESSION_SECRET   # at least 32 characters
   databaseUrl: postgres://...                  # PostgreSQL for accounts
   updateWatcherKey: env:CLAW2_WATCHER_KEY      # host-updater shared secret
   admins:
-    - id: 2f1c...                             # the immutable user id (recommended)
+    - "id: 2f1c..."                           # the immutable user id (recommended)
     - your-login                              # legacy form: by login (weaker)
 ```
+
+The `id:` entry is a quoted string. Unquoted, YAML parses `- id: 2f1c…`
+as an object, and the admin check expects strings — operator routes
+would fail.
+
+`auth.enabled: false` is deliberate: with the key layer on, the key gate
+rejects unauthenticated `POST /api/register` and `/api/login`, and no
+fresh user could ever sign in. In hosted mode the JWT gate protects the
+data routes instead, and the auth endpoints stay public by design.
 
 Requirements:
 
@@ -51,6 +60,38 @@ Requirements:
 - **Host updates** — updater reports (`POST /api/update/report`) are
   accepted only with `gateway.updateWatcherKey`; without the key the
   route refuses every caller (a tenant cannot spoof updater progress).
+
+## Docker deployment
+
+The repository ships a hosted overlay over the base compose file
+(`compose.hosted.yml`): the same stack, plus a PostgreSQL service and a
+web client built with the hosted login UI.
+
+```
+docker compose -f compose.yml -f compose.hosted.yml up -d --build
+```
+
+The overlay adds:
+
+- a `postgres` service on the compose network (no host port published);
+  the schema is created by the gateway on the first registration — no
+  manual bootstrap;
+- an extra listener `${CLAW2_LAN_BIND:-127.0.0.1}:${CLAW2_LAN_PORT:-8090}`
+  → container port 3000; the defaults are loopback-safe, set the
+  variables in `.env` to serve the office network;
+- the `claw2:hosted` image (build argument `CLAW2_SINGLE_USER=0`); the
+  skill sandbox in the configuration file should point at the same image
+  (`sandbox.image`), since skill sibling containers are built from it.
+
+Secrets stay in `.env`: `CLAW2_SESSION_SECRET` (at least 32 characters),
+`CLAW2_WATCHER_KEY`, `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`
+and the matching `CLAW2_DATABASE_URL`. Nothing sensitive lives in the
+overlay file.
+
+Bring-up order matters: registration is open to whoever reaches the
+port, so register the operator account immediately after the stack
+starts, then replace the bare-login entry in `admins` with the immutable
+`id:` form (the id is returned by `GET /api/me`).
 
 ## What is isolated per user
 

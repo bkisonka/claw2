@@ -58,6 +58,12 @@ If you use a local model server on the host (for example Ollama on port
 11434), the container reaches it at `http://host.docker.internal:11434/v1`
 — put that address into `llm.baseURL` in the config.
 
+For shared use by a small trusted team there is hosted mode: user
+registration and per-user data on top of the same gateway. Deployment is
+the `compose.hosted.yml` overlay with a PostgreSQL service; enabling it
+and the bring-up order are described in the wiki, the "Hosted mode"
+page.
+
 ## What it offers
 
 - **A conversational agent with tools.** Beyond answering questions, claw2
